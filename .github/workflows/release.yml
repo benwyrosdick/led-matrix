@@ -1,0 +1,35 @@
+name: Release firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "platformio.ini", "fw_version.py", ".github/workflows/release.yml"]
+
+permissions:
+  contents: write
+
+concurrency: release  # one at a time, so versions are published in order
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Releases start at v2: v1 was flashed by cable
+      - run: echo "FW_VERSION=$((GITHUB_RUN_NUMBER + 1))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+      - run: pip install platformio==6.2.0
+      - run: pio run
+      - run: |
+          cp .pio/build/clock/firmware.bin firmware.bin
+          echo "$FW_VERSION" > version.txt
+          gh release create "v$FW_VERSION" firmware.bin version.txt \
+            --target "$GITHUB_SHA" --title "v$FW_VERSION" --generate-notes --latest

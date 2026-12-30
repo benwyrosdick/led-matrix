@@ -2,10 +2,15 @@
 #include <ArduinoJson.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <HTTPClient.h>
+#include <HTTPUpdate.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <esp_ota_ops.h>
 #include <time.h>
-#include "secrets.h"
+#if __has_include("secrets.h")
+#include "secrets.h"  // local builds only; released firmware uses the saved details
+#endif
 
 // Hoover, Alabama (US Central, automatic daylight saving)
 const char *TIMEZONE = "CST6CDT,M3.2.0,M11.1.0";
@@ -17,6 +22,8 @@ const char *WEATHER_URL =
 const uint8_t BRIGHTNESS = 40;                     // 0-255
 const uint32_t WEATHER_INTERVAL = 10 * 60 * 1000;  // ms
 const uint32_t RETRY_INTERVAL = 30 * 1000;
+const uint32_t UPDATE_INTERVAL = 15 * 60 * 1000;
+const uint32_t HEALTH_TIMEOUT = 10 * 60 * 1000;    // undo an update that can't get online
 const uint32_t STALE_AFTER = 60 * 60 * 1000;       // hide weather older than this
 
 // Labels on 30-pin DevKits: GPIO 17 = TX2, GPIO 16 = RX2
@@ -37,12 +44,14 @@ struct Weather {
 MatrixPanel_I2S_DMA *display = nullptr;
 Weather weather;  // guarded by weatherLock
 SemaphoreHandle_t weatherLock;
+Preferences prefs;
+volatile int updatePercent = -1;  // -1 when no update is downloading
 
 uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return display->color565(r, g, b); }
 
 bool fetchWeather() {
   WiFiClientSecure client;
-  client.setInsecure();  // public weather data, no secrets sent: skip cert checks
+  client.useBuiltinCACertBundle();
   HTTPClient http;
   http.setTimeout(10000);
   if (!http.begin(client, WEATHER_URL)) return false;
@@ -74,11 +83,88 @@ bool fetchWeather() {
   return true;
 }
 
-// Runs separately so a slow request never freezes the clock
-void weatherTask(void *) {
+// Tells the Arduino core to leave a new update unconfirmed. Until networkTask
+// confirms it, any crash or reset makes the bootloader return to the old version.
+bool verifyRollbackLater() { return true; }
+
+bool updatePending() {
+  esp_ota_img_states_t state;
+  return esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+         state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+// Latest released version, or -1 if it couldn't be read
+int latestVersion() {
+  WiFiClientSecure client;
+  client.useBuiltinCACertBundle();
+  HTTPClient http;
+  http.setTimeout(10000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if (!http.begin(client, "https://github.com/" UPDATE_REPO "/releases/latest/download/version.txt")) return -1;
+  int status = http.GET();
+  int version = status == 200 ? http.getString().toInt() : 0;
+  http.end();
+  if (version <= 0) {
+    Serial.printf("update: check failed, HTTP %d\n", status);
+    return -1;
+  }
+  return version;
+}
+
+void installVersion(int version) {
+  Serial.printf("update: installing v%d\n", version);
+  WiFiClientSecure client;
+  client.useBuiltinCACertBundle();
+  updatePercent = 0;
+  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  httpUpdate.rebootOnUpdate(false);
+  httpUpdate.onProgress([](int done, int total) {
+    if (total > 0) updatePercent = (int64_t)done * 100 / total;
+  });
+  String url = "https://github.com/" UPDATE_REPO "/releases/download/v" + String(version) + "/firmware.bin";
+  if (httpUpdate.update(client, url) == HTTP_UPDATE_OK) {
+    prefs.putInt("trying", version);
+    Serial.println("update: installed, restarting");
+    delay(200);
+    ESP.restart();
+  }
+  Serial.printf("update: failed: %s\n", httpUpdate.getLastErrorString().c_str());
+  updatePercent = -1;
+}
+
+// Returns true if GitHub could be reached
+bool checkForUpdate() {
+  int latest = latestVersion();
+  if (latest < 0) return false;
+  Serial.printf("update: running v%d, latest v%d\n", FW_VERSION, latest);
+  if (updatePending()) {
+    esp_ota_mark_app_valid_cancel_rollback();
+    prefs.remove("trying");
+    Serial.println("update: new version works, keeping it");
+  }
+  if (latest > FW_VERSION && latest != prefs.getInt("bad", 0)) installVersion(latest);
+  return true;
+}
+
+// All internet requests run here, so a slow one never freezes the clock
+void networkTask(void *) {
+  uint32_t nextWeather = 0, nextUpdate = 0;
   for (;;) {
-    bool ok = WiFi.status() == WL_CONNECTED && fetchWeather();
-    vTaskDelay(pdMS_TO_TICKS(ok ? WEATHER_INTERVAL : RETRY_INTERVAL));
+    uint32_t now = millis();
+    // Checking certificates needs the right date
+    bool online = WiFi.status() == WL_CONNECTED && time(nullptr) > 1700000000;
+    if (online && (int32_t)(now - nextWeather) >= 0) {
+      nextWeather = now + (fetchWeather() ? WEATHER_INTERVAL : RETRY_INTERVAL);
+    }
+    if (FW_VERSION > 0 && online && (int32_t)(now - nextUpdate) >= 0) {
+      bool ok = checkForUpdate();
+      nextUpdate = now + (ok || !updatePending() ? UPDATE_INTERVAL : RETRY_INTERVAL);
+    }
+    if (now > HEALTH_TIMEOUT && updatePending()) {
+      Serial.println("update: new version can't get online, going back");
+      esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
 
@@ -196,6 +282,7 @@ void drawClock(const tm &t) {
 
 void setup() {
   Serial.begin(115200);
+  Serial.printf("\nled-clock v%d\n", FW_VERSION);
   weatherLock = xSemaphoreCreateMutex();
 
   HUB75_I2S_CFG cfg(64, 32, 1, pins);
@@ -209,15 +296,27 @@ void setup() {
   display->setBrightness8(BRIGHTNESS);
   display->setTextWrap(false);
 
-  if (strcmp(WIFI_SSID, "your-network") == 0) {
-    Serial.println("Set WiFi details in src/secrets.h");
-    showMessage("Set WiFi", "secrets.h");
+  prefs.begin("clock");
+  int trying = prefs.getInt("trying", 0);
+  if (trying && trying != FW_VERSION) {  // it was undone: don't install it again
+    Serial.printf("update: v%d didn't work, skipping it\n", trying);
+    prefs.putInt("bad", trying);
+    prefs.remove("trying");
+  }
+#ifdef WIFI_SSID
+  if (prefs.getString("ssid") != WIFI_SSID) prefs.putString("ssid", WIFI_SSID);
+  if (prefs.getString("pass") != WIFI_PASS) prefs.putString("pass", WIFI_PASS);
+#endif
+  String ssid = prefs.getString("ssid"), pass = prefs.getString("pass");
+  if (ssid.isEmpty()) {
+    Serial.println("No WiFi details saved: flash a local build with src/secrets.h");
+    showMessage("No WiFi", "details");
     while (true) delay(1000);
   }
   showMessage("WiFi", "connecting");
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(ssid.c_str(), pass.c_str());
   for (int i = 0; WiFi.status() != WL_CONNECTED; i++) {
     delay(500);
     if (i == 40) {
@@ -229,10 +328,22 @@ void setup() {
   Serial.println("WiFi connected");
   showMessage("Getting", "time...");
   configTzTime(TIMEZONE, "pool.ntp.org", "time.nist.gov");
-  xTaskCreate(weatherTask, "weather", 12288, nullptr, 1, nullptr);
+  xTaskCreate(networkTask, "network", 16384, nullptr, 1, nullptr);
 }
 
 void loop() {
+  if (updatePercent >= 0) {
+    static int shown = -1;
+    int pct = updatePercent;
+    if (pct != shown) {
+      shown = pct;
+      char buf[8];
+      snprintf(buf, sizeof buf, "%d%%", pct);
+      showMessage("Updating", buf);
+    }
+    delay(50);
+    return;
+  }
   static time_t last = 0;
   time_t now = time(nullptr);
   if (now > 1700000000 && now != last) {  // clock is set, and a new second began
