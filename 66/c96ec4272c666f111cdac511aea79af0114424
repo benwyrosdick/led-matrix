@@ -1,0 +1,25 @@
+.gitignore
+  s_98096af1b34b03::t_7a5d5dce09e390 1-2
+extras/panel_test.cpp
+  s_98096af1b34b03::t_548743be0651e2 1-55
+platformio.ini
+  s_98096af1b34b03::t_4dc40b629565f7 1-11
+src/main.cpp
+  s_98096af1b34b03::t_a85d2dd97ef17a 1-246
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66c96ec4272c666f111cdac511aea79af0114424",
+  "prompts": {},
+  "sessions": {
+    "s_98096af1b34b03": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0b80c58b-c9d5-4fc0-be2d-c4870c3cda0a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
