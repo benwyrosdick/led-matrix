@@ -14,6 +14,8 @@
 
 const uint32_t STALE_AFTER = 60 * 60 * 1000;         // hide weather older than this
 const uint32_t SCORES_STALE_AFTER = 15 * 60 * 1000;  // and scores older than this
+const uint32_t FOULS_STALE_AFTER = 5 * 60 * 1000;    // and fouls older than this
+const int FOULS_PER_UPDATE = 4;                      // games; these are big downloads
 
 struct Weather {
   bool valid = false;
@@ -91,6 +93,41 @@ bool isFollowed(const Game &g, const Settings &s) {
 void addGame(std::vector<Game> &list, const Game &g) {
   bool known = std::any_of(list.begin(), list.end(), [&](const Game &o) { return o.id == g.id; });
   if (!known && list.size() < 60) list.push_back(g);
+}
+
+String summaryUrl(const Game &g) {
+  char url[160];
+  snprintf(url, sizeof url, "https://site.api.espn.com/apis/site/v2/sports/%s/summary?event=%u", LEAGUES[g.league].path, (unsigned)g.id);
+  return String(url);
+}
+
+// Scoreboards don't include fouls, so carry over what we had
+void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
+  for (Game &g : list) {
+    for (const Game &o : old) {
+      if (o.id != g.id) continue;
+      g.awayFouls = o.awayFouls;
+      g.homeFouls = o.homeFouls;
+      g.foulPeriod = o.foulPeriod;
+      g.foulsAt = o.foulsAt;
+      g.foulsTriedAt = o.foulsTriedAt;
+    }
+  }
+}
+
+// The live basketball game that has waited longest for its fouls
+Game *nextForFouls(std::vector<Game> &list) {
+  Game *next = nullptr;
+  uint32_t now = millis(), longest = 0;
+  for (Game &g : list) {
+    if (g.phase != LIVE || !isBasketball(g)) continue;
+    uint32_t waited = g.foulsTriedAt ? now - g.foulsTriedAt : UINT32_MAX;
+    if (waited > longest) {
+      next = &g;
+      longest = waited;
+    }
+  }
+  return next;
 }
 
 // Live first, then upcoming, then finished
@@ -351,7 +388,7 @@ void drawLogo(int x, int y, const Team &team) {
 
 int tinyWidth(const char *text) {
   int width = -1;
-  for (; *text; text++) width += *text == ' ' || *text == ':' ? 2 : *text == '&' ? 6 : 4;
+  for (; *text; text++) width += *text == ' ' || *text == ':' || *text == '.' ? 2 : *text == '&' ? 6 : 4;
   return width;
 }
 
@@ -360,6 +397,10 @@ void drawLabel(int x, int y, const char *text, uint16_t color) {
   for (; *text; text++) {
     char letter[2] = {*text, 0};
     if (*text == ' ') x += 2;
+    else if (*text == '.') {
+      canvas.drawPixel(x, y + 4, color);
+      x += 2;
+    }
     else if (*text == ':') {
       canvas.drawPixel(x, y + 1, color);
       canvas.drawPixel(x, y + 3, color);
@@ -515,10 +556,48 @@ void drawFootball(const Game &g) {
   drawField(g, playing);
 }
 
+// During a basketball game: each team's score, fouls and bonus, and the time left
+void drawBasketball(const Game &g) {
+  uint16_t white = rgb(255, 255, 255), yellow = rgb(255, 220, 0), grey = rgb(170, 170, 180);
+  bool fouls = g.foulPeriod && g.foulPeriod == foulPeriod(g) && millis() - g.foulsAt < FOULS_STALE_AFTER;
+  char buf[24];
+  canvas.setTextSize(1);
+  for (int i = 0; i < 2; i++) {
+    const Team &team = i ? g.home : g.away;
+    const int y = i ? 17 : 1;
+    canvas.setTextColor(textColor(team));
+    canvas.setCursor(0, y);
+    canvas.print(team.abbr);
+    snprintf(buf, sizeof buf, "%d", team.score);
+    int scoreX = 46 - 6 * (int)strlen(buf), nameWidth = strlen(team.abbr) * 6;
+    canvas.setTextColor(yellow);
+    canvas.setCursor(scoreX, y);
+    canvas.print(buf);
+    snprintf(buf, sizeof buf, "%d", team.rank);
+    if (team.rank && nameWidth + tinyWidth(buf) < scoreX) drawTiny(nameWidth, y + 2, buf, grey);
+    if (!fouls) continue;
+    snprintf(buf, sizeof buf, "%d FLS", i ? g.homeFouls : g.awayFouls);
+    drawLabel(0, y + 9, buf, white);
+    const char *bonus = bonusText(g, i ? g.awayFouls : g.homeFouls);
+    drawLabel(45 - tinyWidth(bonus), y + 9, bonus, rgb(255, 90, 0));
+  }
+
+  // Period and clock, or why there is no clock
+  auto label = [&](int y, const char *text, uint16_t color) { drawLabel(55 - tinyWidth(text) / 2, y, text, color); };
+  if (strstr(g.status, "HALFTIME")) return label(13, "HALF", yellow);
+  periodLabel(g, buf, sizeof buf);
+  canvas.setTextColor(white);
+  canvas.setCursor(55 - (6 * (int)strlen(buf) - 1) / 2, 8);
+  canvas.print(buf);
+  if (strstr(g.status, "DELAY")) label(18, "DLAY", yellow);
+  else if (strstr(g.status, "END_PERIOD")) label(18, "END", yellow);
+  else if (g.clock[0] && strcmp(g.clock, "0:00") != 0) label(18, g.clock, white);
+}
+
 void drawGame(const Game &g, bool hour24) {
   canvas.fillScreen(0);
   if (isWaiting(g)) return drawUpcoming(g, hour24);
-  if (g.phase == LIVE && strcmp(LEAGUES[g.league].key, "cfb") == 0) return drawFootball(g);
+  if (g.phase == LIVE) return isBasketball(g) ? drawBasketball(g) : drawFootball(g);
 
   bool over = g.phase == FINISHED;
   drawTeam(0, g.away, g, over && g.away.score < g.home.score);
@@ -526,7 +605,7 @@ void drawGame(const Game &g, bool hour24) {
   char buf[24];
   statusText(g, buf, sizeof buf);
   canvas.setTextSize(1);
-  canvas.setTextColor(g.phase == LIVE ? rgb(255, 200, 0) : rgb(170, 170, 180));
+  canvas.setTextColor(rgb(170, 170, 180));
   canvas.setCursor((64 - 6 * (int)strlen(buf) + 1) / 2, 24);
   canvas.print(buf);
 }

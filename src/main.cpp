@@ -146,6 +146,33 @@ bool fetchScoreboard(int league, int group, int32_t day, const Settings &s, std:
   return ok;
 }
 
+// Updates the fouls of the basketball games that have waited longest
+void fetchFouls(std::vector<Game> list, uint32_t request) {
+  for (int i = 0; i < FOULS_PER_UPDATE; i++) {
+    Game *next = nextForFouls(list);
+    if (!next || (next->foulsTriedAt && millis() - next->foulsTriedAt < LIVE_INTERVAL)) return;  // all done
+    WiFiClientSecure client;
+    client.useBuiltinCACertBundle();
+    HTTPClient http;
+    http.useHTTP10(true);
+    http.setTimeout(10000);
+    bool ok = false;
+    if (http.begin(client, summaryUrl(*next)) && http.GET() == 200) {
+      DownloadReader reader(client);
+      ok = readFouls(reader, *next);
+    }
+    http.end();
+    next->foulsTriedAt = millis();
+    if (ok) next->foulsAt = next->foulsTriedAt;
+    if (!ok) Serial.printf("sports: no fouls for game %u\n", (unsigned)next->id);
+    xSemaphoreTake(stateLock, portMAX_DELAY);
+    bool current = request == sportsRequest;
+    if (current) keepFouls(list, games);
+    xSemaphoreGive(stateLock);
+    if (!current) return;
+  }
+}
+
 // Updates the games and returns how long to wait before the next time
 uint32_t fetchSports() {
   xSemaphoreTake(stateLock, portMAX_DELAY);
@@ -169,6 +196,7 @@ uint32_t fetchSports() {
     }
   }
   sortGames(found);
+  keepFouls(old, found);
   time_t now = time(nullptr);
   bool active = std::any_of(found.begin(), found.end(), [&](const Game &g) {
     return g.phase == LIVE || (g.phase == UPCOMING && g.start - now < 600);
@@ -178,6 +206,7 @@ uint32_t fetchSports() {
   bool current = request == sportsRequest;
   if (current) games = found;
   xSemaphoreGive(stateLock);
+  if (current) fetchFouls(found, request);
   uint32_t took = millis() - started;
   if (s.sports) Serial.printf("sports: %u games in %u ms, %u bytes free\n", (unsigned)found.size(), (unsigned)took, (unsigned)ESP.getFreeHeap());
   if (!current) return 0;

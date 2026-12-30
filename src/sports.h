@@ -53,6 +53,10 @@ struct Game {
   bool goalToGo = false;
   int ball = -1;            // yards from the away team's goal line, -1 if unknown
   uint32_t fetchedAt = 0;   // millis()
+  // Basketball team fouls, counted from the play-by-play
+  int awayFouls = 0, homeFouls = 0;
+  int foulPeriod = 0;       // the period they were counted for, 0 if unknown
+  uint32_t foulsAt = 0, foulsTriedAt = 0;  // millis()
 };
 
 inline void copyText(char *to, size_t size, const char *from) { snprintf(to, size, "%s", from ? from : ""); }
@@ -140,17 +144,23 @@ inline bool readGame(JsonObjectConst e, Game &g) {
   return g.id && g.home.id && g.away.id;
 }
 
-// Calls onGame for each game. A full scoreboard is far bigger than the ESP32's
-// memory, so this reads one game at a time. Returns false if it was cut short.
-// Reader needs read(), readBytes() and unread().
-template <typename Reader, typename Callback>
-bool readScoreboard(Reader &in, Callback onGame) {
-  const char *marker = "\"events\":[";
+// Reads up to and including marker, or returns false if it isn't there
+template <typename Reader>
+bool skipPast(Reader &in, const char *marker) {
   for (size_t matched = 0; marker[matched];) {
     int c = in.read();
     if (c < 0) return false;
     matched = c == marker[matched] ? matched + 1 : c == marker[0] ? 1 : 0;
   }
+  return true;
+}
+
+// Calls onGame for each game. A full scoreboard is far bigger than the ESP32's
+// memory, so this reads one game at a time. Returns false if it was cut short.
+// Reader needs read(), readBytes() and unread().
+template <typename Reader, typename Callback>
+bool readScoreboard(Reader &in, Callback onGame) {
+  if (!skipPast(in, "\"events\":[")) return false;
   JsonDocument filter = eventFilter();
   for (;;) {
     int c = in.read();
@@ -163,6 +173,55 @@ bool readScoreboard(Reader &in, Callback onGame) {
     Game g;
     if (readGame(doc.as<JsonObjectConst>(), g)) onGame(g);
   }
+}
+
+inline bool isBasketball(const Game &g) { return strstr(LEAGUES[g.league].path, "basketball/") != nullptr; }
+
+// Team fouls start over each period, but overtime continues the last one
+inline int foulPeriod(const Game &g) {
+  int last = LEAGUES[g.league].periods;
+  return g.period < last ? g.period : last;
+}
+
+// Counts both teams' fouls this period from a game summary. Returns false, and
+// leaves the game alone, if there is no play-by-play or it was cut short.
+template <typename Reader>
+bool readFouls(Reader &in, Game &g) {
+  JsonDocument filter;
+  filter["period"]["number"] = filter["type"]["text"] = filter["team"]["id"] = true;
+  int away = 0, home = 0, period = foulPeriod(g);
+  for (bool found = false; !found;) {  // video clips have a short "plays" list too
+    if (!skipPast(in, "\"plays\":[")) return false;
+    for (;;) {
+      int c = in.read();
+      if (c < 0) return false;
+      if (c == ']') break;
+      if (c != '{') continue;
+      in.unread(c);
+      JsonDocument play;
+      if (deserializeJson(play, in, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(30))) return false;
+      int number = play["period"]["number"] | 0;
+      if (!number) continue;
+      found = true;
+      Game at = g;
+      at.period = number;
+      if (foulPeriod(at) != period || !strstr(play["type"]["text"] | "", "Foul")) continue;
+      int team = atoi(play["team"]["id"] | "0");
+      if (team == g.away.id) away++;
+      if (team == g.home.id) home++;
+    }
+  }
+  g.awayFouls = away;
+  g.homeFouls = home;
+  g.foulPeriod = period;
+  return true;
+}
+
+// What a team gets for its opponent's fouls: men shoot one-and-one from the
+// 7th in a half and two from the 10th, women shoot two from the 5th in a quarter.
+inline const char *bonusText(const Game &g, int opponentFouls) {
+  if (LEAGUES[g.league].periods == 4) return opponentFouls >= 5 ? "BONUS" : "";
+  return opponentFouls >= 10 ? "BONUS+" : opponentFouls >= 7 ? "BONUS" : "";
 }
 
 // "Q3", "2H", "OT", "2OT"

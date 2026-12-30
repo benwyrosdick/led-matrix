@@ -131,8 +131,25 @@ int main() {
         });
       }
       sortGames(found);
+      keepFouls(games, found);
       if (ok) games = found;
       reply(ok, std::to_string(found.size()));
+    } else if (command == "foulsurl") {  // the next live basketball game's "id url"
+      Game *next = nextForFouls(games);
+      reply(next, next ? std::to_string(next->id) + " " + summaryUrl(*next).c_str() : std::string());
+    } else if (command == "fouls") {  // fouls <id> <file>
+      uint32_t id;
+      std::string path;
+      in >> id >> path;
+      bool ok = false;
+      for (Game &g : games) {
+        if (g.id != id) continue;
+        FileReader reader(path);
+        ok = readFouls(reader, g);
+        g.foulsTriedAt = millis();
+        if (ok) g.foulsAt = g.foulsTriedAt;
+      }
+      reply(ok, "");
     } else if (command == "frame") {  // frame <now>: 64x32 RGB565 pixels
       long long seconds;
       in >> seconds;

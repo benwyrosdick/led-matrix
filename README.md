@@ -59,10 +59,12 @@ When there are games that day, the panel takes turns showing them, with live gam
 
 - **Upcoming:** both teams' logos, names and rankings, with the day, start time and TV network
 - **Live football:** score, possession, quarter, time left, and down and distance, above a field showing where the ball is and which way the offense is going. The yellow mark on the field is the line to gain.
-- **Live basketball:** score, period and game clock
+- **Live basketball:** score, period, game clock, and each team's fouls this period (`FLS`). `BONUS` appears next to the team that shoots free throws because of the other team's fouls. In men's games it means one-and-one, and `BONUS+` means two shots.
 - **Final:** the score, with the losing team dimmed
 
 Scores update about every 30 seconds during games and every 5 minutes otherwise. Large scoreboards, such as the football top 25 on a Saturday, can take longer. On days without games, the panel shows the clock.
+
+Fouls are counted from each game's play-by-play, up to four games per update, so they can trail the score. There is no possession arrow, because the feed doesn't include it.
 
 Scores come from ESPN's public feed, which is unofficial and could change without notice.
 

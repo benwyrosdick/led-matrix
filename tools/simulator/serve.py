@@ -48,6 +48,8 @@ def d2(score): return team(999999, "GVSU", "0065a4", score, record="7-3")
 def ill(score): return team(356, "ILL", "ff5f05", score, 1, "12-0")
 
 
+FOULS = {"hoops": (8, 11), "hoopsend": (6, 7), "hoopsot": (9, 10), "women": (3, 5)}  # away and home, this period
+
 EXAMPLES = {
     "upcoming": example("Football: upcoming", "cfb", "pre", "SCHEDULED", 0, "0:00", lou(0), aub(0)),
     "nologo": example("Football: team without a logo", "cfb", "pre", "SCHEDULED", 0, "0:00", d2(0), ala(0), network="SEC Network"),
@@ -63,6 +65,8 @@ EXAMPLES = {
     "final": example("Football: final", "cfb", "post", "FINAL", 4, "0:00", lou(27), aub(31)),
     "ppd": example("Football: postponed", "cfb", "post", "POSTPONED", 0, "0:00", lou(0), aub(0)),
     "hoops": example("Basketball: live", "mbb", "in", "IN_PROGRESS", 2, "12:07", ala(58), ill(61), network="FS1"),
+    "hoopshalf": example("Basketball: halftime", "mbb", "in", "HALFTIME", 1, "0:00", ala(31), ill(28), network="FS1"),
+    "hoopsot": example("Basketball: overtime", "mbb", "in", "IN_PROGRESS", 3, "3:31", ala(99), ill(101), network="FS1"),
     "hoopsend": example("Basketball: last minute", "mbb", "in", "IN_PROGRESS", 2, "45.2", ala(99), ill(101), network="FS1"),
     "hoopsfinal": example("Basketball: overtime final", "mbb", "post", "FINAL", 3, "0:00", ala(104), ill(102), network="FS1"),
     "women": example("Women's basketball: live", "wbb", "in", "IN_PROGRESS", 3, "5:20", ala(48), aub(51), network="SEC Network"),
@@ -149,7 +153,32 @@ class Simulator:
         ok, count = self.run(f"scores {now} {int(self.games != 'real')} " + " ".join(files))
         if not ok:
             raise ValueError("the scoreboard couldn't be read")
+        self.load_fouls()
         return int(count)
+
+    def load_fouls(self):
+        if self.games != "real":
+            names = [k for league in LEAGUES for k, e in EXAMPLES.items() if e[1] == league and self.games in (k, "all")]
+            position = {league: 0 for league in LEAGUES}
+            for name in names:
+                _, league, event = EXAMPLES[name]
+                position[league] += 1
+                if name in FOULS:
+                    sides = {c["homeAway"]: c["id"] for c in event["competitions"][0]["competitors"]}
+                    play = {"period": {"number": event["status"]["period"]}, "type": {"text": "PersonalFoul"}}
+                    plays = [{**play, "team": {"id": sides[side]}} for side, n in zip(("away", "home"), FOULS[name]) for _ in range(n)]
+                    path = WORK / "example-fouls.json"
+                    path.write_text(json.dumps({"plays": plays}, separators=(",", ":")))
+                    self.run(f"fouls {100 * LEAGUES[league] + position[league]} {path}")
+            return
+        for _ in range(4):  # FOULS_PER_UPDATE in src/face.h
+            ok, answer = self.run("foulsurl")
+            if not ok:
+                break
+            game, url = answer.decode().split(" ")
+            path = WORK / "fouls.json"
+            path.write_bytes(urlopen(url, timeout=20).read())
+            self.run(f"fouls {game} {path}")
 
     def refresh_forever(self):
         """Reloads when something relevant changes, or when it's time to check again."""
