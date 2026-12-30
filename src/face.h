@@ -282,7 +282,7 @@ void drawTiny(int x, int y, const char *text, uint16_t color) {  // 3x5 letters
   canvas.setFont(nullptr);
 }
 
-// One team's bar: rank, name, and score (or record before the game)
+// One team's bar: rank, name, and score (or record if it wasn't played)
 void drawTeam(int y, const Team &team, const Game &g, bool dim) {
   uint8_t r = team.color >> 16, gr = team.color >> 8, b = team.color;
   bool light = r * 3 + gr * 6 + b > 1500;  // dark text on light colors
@@ -308,56 +308,227 @@ void drawTeam(int y, const Team &team, const Game &g, bool dim) {
   snprintf(buf, sizeof buf, "%d", team.score);
   canvas.setCursor(64 - 6 * (int)strlen(buf), y + 2);
   canvas.print(buf);
-  if (g.phase == LIVE && g.possession == team.id) {  // has the ball
-    canvas.fillRect(38, y + 4, 4, 2, text);
-    canvas.drawFastHLine(39, y + 3, 2, text);
-    canvas.drawFastHLine(39, y + 6, 2, text);
+}
+
+// Bright enough to read on black: dark team colors are made lighter
+uint16_t textColor(const Team &team) {
+  uint32_t c = team.color;
+  auto brightest = [](uint32_t c) { return std::max({c >> 16 & 255, c >> 8 & 255, c & 255}); };
+  if (brightest(c) < 48) c = team.altColor;  // black would only turn grey
+  int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255, top = brightest(c);
+  if (top < 48) return rgb(255, 255, 255);
+  r = r * 255 / top, g = g * 255 / top, b = b * 255 / top;
+  int light = (r * 3 + g * 6 + b) / 10;
+  if (light < 90) {  // deep blues and purples look dim even at full power
+    int add = 90 - light;
+    r = std::min(255, r + add), g = std::min(255, g + add), b = std::min(255, b + add);
   }
+  return rgb(r, g, b);
+}
+
+// Made by tools/make_logos.py, which explains the format
+extern const uint8_t logosStart[] asm("_binary_src_logos_bin_start");
+extern const uint8_t logosEnd[] asm("_binary_src_logos_bin_end");
+const int LOGO_W = 26, LOGO_H = 18;
+const int LOGO_BYTES = 4 + 32 + LOGO_W * LOGO_H / 2;
+
+void drawLogo(int x, int y, const Team &team) {
+  for (const uint8_t *logo = logosStart; logo + LOGO_BYTES <= logosEnd; logo += LOGO_BYTES) {
+    if ((logo[0] | logo[1] << 8 | logo[2] << 16 | logo[3] << 24) != team.id) continue;
+    for (int i = 0; i < LOGO_W * LOGO_H; i++) {
+      int color = i % 2 ? logo[36 + i / 2] & 15 : logo[36 + i / 2] >> 4;
+      canvas.drawPixel(x + i % LOGO_W, y + i / LOGO_W, logo[4 + color * 2] | logo[5 + color * 2] << 8);
+    }
+    return;
+  }
+  // Small colleges have no logo here, so show a badge with their initial
+  canvas.fillCircle(x + LOGO_W / 2, y + LOGO_H / 2, 8, textColor(team));
+  canvas.setTextSize(1);
+  canvas.setTextColor(0);
+  canvas.setCursor(x + LOGO_W / 2 - 2, y + LOGO_H / 2 - 3);
+  canvas.print(String(team.abbr[0]));
+}
+
+int tinyWidth(const char *text) {
+  int width = -1;
+  for (; *text; text++) width += *text == ' ' || *text == ':' ? 2 : *text == '&' ? 6 : 4;
+  return width;
+}
+
+// Like drawTiny, with narrow spaces and a clearer "&" and "N"
+void drawLabel(int x, int y, const char *text, uint16_t color) {
+  for (; *text; text++) {
+    char letter[2] = {*text, 0};
+    if (*text == ' ') x += 2;
+    else if (*text == ':') {
+      canvas.drawPixel(x, y + 1, color);
+      canvas.drawPixel(x, y + 3, color);
+      x += 2;
+    } else if (*text == '&') {
+      static const uint8_t rows[] = {0b01100, 0b10000, 0b01101, 0b10010, 0b01101};
+      for (int i = 0; i < 25; i++) {
+        if (rows[i / 5] >> (4 - i % 5) & 1) canvas.drawPixel(x + i % 5, y + i / 5, color);
+      }
+      x += 6;
+    } else if (*text == 'N') {  // the font's own looks like an H
+      canvas.drawFastHLine(x, y, 2, color);
+      canvas.drawFastVLine(x, y, 5, color);
+      canvas.drawFastVLine(x + 2, y + 1, 4, color);
+      x += 4;
+    } else {
+      drawTiny(x, y, letter, color);
+      x += 4;
+    }
+  }
+}
+
+bool isWaiting(const Game &g) {
+  return g.phase == UPCOMING && !strstr(g.status, "POSTPONED") && !strstr(g.status, "CANCEL") && !strstr(g.status, "DELAY");
+}
+
+// Before the game: both logos and names, then the day, time and channel
+void drawUpcoming(const Game &g, bool hour24) {
+  const Team *teams[] = {&g.away, &g.home};
+  for (int i = 0; i < 2; i++) {
+    const Team &team = *teams[i];
+    int middle = i ? 50 : 13;
+    drawLogo(i ? 38 : 0, 0, team);
+    char rank[4] = "";
+    if (team.rank) snprintf(rank, sizeof rank, "%d", team.rank);
+    int nameWidth = strlen(team.abbr) * 6 - 1;
+    int rankWidth = team.rank ? tinyWidth(rank) + 2 : 0;
+    int width = rankWidth + nameWidth;
+    int x = constrain(middle - width / 2, i ? 32 : 0, (i ? 64 : 32) - width);
+    if (team.rank) drawTiny(x, 21, rank, rgb(170, 170, 180));
+    canvas.setTextSize(1);
+    canvas.setTextColor(textColor(team));
+    canvas.setCursor(x + rankWidth, 19);
+    canvas.print(team.abbr);
+  }
+  drawTiny(29, 7, "VS", rgb(255, 255, 255));
+
+  char when[24], line[32];
+  tm t;
+  localtime_r(&g.start, &t);
+  strftime(when, sizeof when, "%a ", &t);
+  for (char *c = when; *c; c++) *c = toupper((unsigned char)*c);
+  size_t n = strlen(when);
+  if (!g.timeKnown) snprintf(when + n, sizeof when - n, "TBD");
+  else if (hour24) snprintf(when + n, sizeof when - n, "%02d:%02d", t.tm_hour, t.tm_min);
+  else snprintf(when + n, sizeof when - n, "%d:%02d%s", (t.tm_hour + 11) % 12 + 1, t.tm_min, t.tm_hour < 12 ? "A" : "P");
+  snprintf(line, sizeof line, "%s %s", when, g.network);
+  bool both = g.network[0] && tinyWidth(line) <= 64;
+  int x = (64 - tinyWidth(both ? line : when)) / 2;
+  drawLabel(x, 27, when, rgb(255, 255, 255));
+  if (both) drawLabel(x + tinyWidth(when) + 3, 27, g.network, rgb(150, 150, 160));
+}
+
+// The field, two yards per pixel. The away team defends the left end, so it
+// moves right and the home team moves left.
+void drawField(const Game &g, bool showBall) {
+  const int left = 7, y = 30;
+  uint16_t white = rgb(255, 255, 255), yellow = rgb(255, 200, 0);
+  canvas.fillRect(left, y, 50, 2, rgb(0, 150, 50));
+  canvas.fillRect(1, y, 5, 2, textColor(g.away));
+  canvas.fillRect(58, y, 5, 2, textColor(g.home));
+  canvas.drawFastVLine(6, y, 2, white);  // goal lines
+  canvas.drawFastVLine(57, y, 2, white);
+  for (int x : {1, 58}) {  // goalposts
+    canvas.drawFastVLine(x, 23, 4, yellow);
+    canvas.drawFastVLine(x + 4, 23, 4, yellow);
+    canvas.drawFastHLine(x, 26, 5, yellow);
+    canvas.drawFastVLine(x + 2, 27, 3, yellow);
+  }
+  if (!showBall || g.ball < 0) return;
+
+  bool awayBall = g.possession == g.away.id, homeBall = g.possession == g.home.id;
+  int x = left + constrain(g.ball / 2, 0, 49);
+  if ((awayBall || homeBall) && g.down >= 1 && g.down <= 4 && !g.goalToGo) {  // line to gain
+    int target = g.ball + (awayBall ? g.distance : -g.distance);
+    if (target > 0 && target < 100) canvas.drawFastVLine(left + target / 2, y, 2, yellow);
+  }
+  canvas.drawFastVLine(x, y, 2, white);
+  uint16_t brown = rgb(255, 110, 0);
+  canvas.drawFastHLine(x - 1, 27, 3, brown);
+  canvas.drawFastHLine(x - 2, 28, 5, brown);
+  canvas.drawFastHLine(x - 1, 29, 3, brown);
+  canvas.drawPixel(x, 28, white);
+
+  // Yard line, with an arrow the way the offense is going
+  char yards[12];
+  snprintf(yards, sizeof yards, "%d", std::min(g.ball, 100 - g.ball));
+  int width = tinyWidth(yards);
+  int from = constrain(x - width / 2, homeBall ? 12 : 8, (awayBall ? 52 : 56) - width);
+  drawTiny(from, 22, yards, awayBall ? textColor(g.away) : homeBall ? textColor(g.home) : white);
+  for (int i = 0; i < 3 && (awayBall || homeBall); i++) {
+    canvas.drawFastVLine(awayBall ? from + width + 1 + i : from - 2 - i, 22 + i, 5 - 2 * i, white);
+  }
+}
+
+// During a football game: score, possession, time left, down and field position
+void drawFootball(const Game &g) {
+  uint16_t white = rgb(255, 255, 255), yellow = rgb(255, 220, 0);
+  bool half = strstr(g.status, "HALFTIME"), ended = strstr(g.status, "END_PERIOD"), delayed = strstr(g.status, "DELAY");
+  bool playing = !half && !ended && !delayed;
+  const Team *teams[] = {&g.away, &g.home};
+  char buf[24];
+  canvas.setTextSize(1);
+  for (int i = 0; i < 2; i++) {
+    const Team &team = *teams[i];
+    const int y = i * 8;
+    canvas.setTextColor(textColor(team));
+    canvas.setCursor(0, y);
+    canvas.print(team.abbr);
+    int nameWidth = strlen(team.abbr) * 6;
+    snprintf(buf, sizeof buf, "%d", team.rank);
+    if (team.rank && nameWidth + tinyWidth(buf) < 28) drawTiny(nameWidth, y + 2, buf, rgb(170, 170, 180));
+    if (playing && g.possession == team.id) {
+      canvas.drawFastHLine(29, y + 2, 3, white);
+      canvas.drawFastHLine(28, y + 3, 5, white);
+      canvas.drawFastHLine(29, y + 4, 3, white);
+      canvas.drawPixel(30, y + 3, 0);
+    }
+    snprintf(buf, sizeof buf, "%d", team.score);
+    canvas.setTextColor(yellow);
+    canvas.setCursor(46 - 6 * (int)strlen(buf), y);
+    canvas.print(buf);
+  }
+  if (!half) {
+    periodLabel(g, buf, sizeof buf);
+    canvas.setTextColor(white);
+    canvas.setCursor(55 - (6 * (int)strlen(buf) - 1) / 2, 0);
+    canvas.print(buf);
+    if (!ended && g.clock[0] && strcmp(g.clock, "0:00") != 0) drawLabel(55 - tinyWidth(g.clock) / 2, 9, g.clock, white);
+  }
+
+  if (!playing) {
+    statusText(g, buf, sizeof buf);
+    canvas.setTextColor(yellow);
+    canvas.setCursor((65 - 6 * (int)strlen(buf)) / 2, 16);
+    canvas.print(buf);
+  } else if (g.down >= 1 && g.down <= 4) {
+    static const char *const DOWNS[] = {"1ST", "2ND", "3RD", "4TH"};
+    if (g.goalToGo) snprintf(buf, sizeof buf, "%s & GOAL", DOWNS[g.down - 1]);
+    else snprintf(buf, sizeof buf, "%s & %d", DOWNS[g.down - 1], g.distance);
+    drawLabel((64 - tinyWidth(buf)) / 2, 16, buf, white);
+  }
+  drawField(g, playing);
 }
 
 void drawGame(const Game &g, bool hour24) {
   canvas.fillScreen(0);
+  if (isWaiting(g)) return drawUpcoming(g, hour24);
+  if (g.phase == LIVE && strcmp(LEAGUES[g.league].key, "cfb") == 0) return drawFootball(g);
+
   bool over = g.phase == FINISHED;
   drawTeam(0, g.away, g, over && g.away.score < g.home.score);
   drawTeam(11, g.home, g, over && g.home.score < g.away.score);
-
-  const int y = 24;
   char buf[24];
-  bool waiting = g.phase == UPCOMING && !strstr(g.status, "POSTPONED") && !strstr(g.status, "CANCEL") && !strstr(g.status, "DELAY");
-  canvas.setTextSize(1);
-  if (waiting) {
-    uint16_t color = rgb(0, 160, 255);
-    canvas.setTextColor(color);
-    canvas.setCursor(1, y);
-    if (!g.timeKnown) {
-      canvas.print("TBD");
-    } else {
-      tm t;
-      localtime_r(&g.start, &t);
-      int hour = hour24 ? t.tm_hour : (t.tm_hour + 11) % 12 + 1;
-      snprintf(buf, sizeof buf, hour24 ? "%02d:%02d" : "%d:%02d", hour, t.tm_min);
-      canvas.print(buf);
-      if (!hour24) drawTiny(canvas.getCursorX() + 1, y + 2, t.tm_hour < 12 ? "AM" : "PM", color);
-    }
-    drawTiny(64 - 4 * (int)strlen(g.network), y + 2, g.network, rgb(150, 150, 160));
-    return;
-  }
   statusText(g, buf, sizeof buf);
+  canvas.setTextSize(1);
   canvas.setTextColor(g.phase == LIVE ? rgb(255, 200, 0) : rgb(170, 170, 180));
-  bool downs = g.phase == LIVE && g.down >= 1 && g.down <= 4 && strlen(buf) <= 8 && !strstr(g.status, "HALFTIME") && !strstr(g.status, "END_PERIOD");
-  if (!downs) {
-    canvas.setCursor((64 - 6 * (int)strlen(buf) + 1) / 2, y);
-    canvas.print(buf);
-  } else {  // a narrower space, to leave room for down and distance
-    canvas.setCursor(0, y);
-    for (const char *c = buf; *c; c++) {
-      if (*c == ' ') canvas.setCursor(canvas.getCursorX() + 3, y);
-      else canvas.print(String(*c));
-    }
-    if (g.goalToGo) snprintf(buf, sizeof buf, "%d-GL", g.down);  // a tiny G alone looks like a 6
-    else snprintf(buf, sizeof buf, "%d-%d", g.down, g.distance);
-    drawTiny(64 - 4 * (int)strlen(buf), y + 2, buf, rgb(255, 255, 255));
-  }
+  canvas.setCursor((64 - 6 * (int)strlen(buf) + 1) / 2, 24);
+  canvas.print(buf);
 }
 
 // Shows the clock, or in sports mode takes turns between today's games

@@ -42,16 +42,21 @@ def example(label, league, state, status, period, clock, away, home, situation=N
 
 def lou(score): return team(97, "LOU", "c9001f", score)
 def aub(score): return team(2, "AUB", "002b5c", score, 23)
+def msst(score): return team(344, "MSST", "5d1725", score, 7)
 def ala(score): return team(333, "ALA", "9e1b32", score, 9, "12-1")
+def d2(score): return team(999999, "GVSU", "0065a4", score, record="7-3")
 def ill(score): return team(356, "ILL", "ff5f05", score, 1, "12-0")
 
 
 EXAMPLES = {
     "upcoming": example("Football: upcoming", "cfb", "pre", "SCHEDULED", 0, "0:00", lou(0), aub(0)),
+    "nologo": example("Football: team without a logo", "cfb", "pre", "SCHEDULED", 0, "0:00", d2(0), ala(0), network="SEC Network"),
     "live": example("Football: live", "cfb", "in", "IN_PROGRESS", 3, "14:32", lou(21), aub(24),
-                    {"possession": "2", "down": 3, "distance": 10, "shortDownDistanceText": "3rd & 10"}),
+                    {"possession": "2", "down": 3, "distance": 10, "yardLine": 38, "shortDownDistanceText": "3rd & 10"}),
     "goal": example("Football: first and goal", "cfb", "in", "IN_PROGRESS", 4, "0:48", lou(27), aub(24),
-                    {"possession": "97", "down": 1, "distance": 4, "shortDownDistanceText": "1st & Goal"}),
+                    {"possession": "97", "down": 1, "distance": 4, "yardLine": 4, "shortDownDistanceText": "1st & Goal"}),
+    "own": example("Football: backed up", "cfb", "in", "IN_PROGRESS", 1, "9:05", lou(0), msst(7),
+                   {"possession": "97", "down": 2, "distance": 12, "yardLine": 97, "shortDownDistanceText": "2nd & 12"}),
     "half": example("Football: halftime", "cfb", "in", "HALFTIME", 2, "0:00", lou(14), aub(17)),
     "ot": example("Football: double overtime", "cfb", "in", "IN_PROGRESS", 6, "0:00", lou(34), aub(34)),
     "delay": example("Football: delayed", "cfb", "in", "DELAYED", 2, "8:11", lou(10), aub(7)),
@@ -74,7 +79,7 @@ def build():
     print("Building the simulator...")
     flags = [f"-DARDUINOJSON_ENABLE_{x}=0" for x in ("ARDUINO_STRING", "ARDUINO_STREAM", "ARDUINO_PRINT", "PROGMEM")]
     result = subprocess.run(["g++", "-std=gnu++17", "-O1", "-w", *flags, "-include", "Arduino.h", f"-I{HERE / 'shim'}",
-                             f"-I{ROOT / 'src'}", f"-I{gfx.parent}", f"-I{arduino_json.parent}",
+                             f"-I{ROOT / 'src'}", f"-Wa,-I{ROOT / 'src'}", f"-I{gfx.parent}", f"-I{arduino_json.parent}",
                              str(HERE / "sim.cpp"), str(gfx), "-o", str(WORK / "sim")])
     if result.returncode:
         sys.exit("The simulator didn't compile.")

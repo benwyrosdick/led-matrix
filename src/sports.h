@@ -29,7 +29,7 @@ struct Team {
   int id = 0;
   char abbr[6] = "";
   char record[8] = "";
-  uint32_t color = 0;  // 0xRRGGBB
+  uint32_t color = 0, altColor = 0;  // 0xRRGGBB
   int rank = 0;        // 0 when not in the top 25
   int score = 0;
 };
@@ -51,6 +51,7 @@ struct Game {
   int possession = 0;       // team id, football only
   int down = 0, distance = 0;
   bool goalToGo = false;
+  int ball = -1;            // yards from the away team's goal line, -1 if unknown
   uint32_t fetchedAt = 0;   // millis()
 };
 
@@ -100,10 +101,10 @@ inline JsonDocument eventFilter() {
   f["status"]["type"]["name"] = f["status"]["type"]["state"] = true;
   JsonObject c = f["competitions"][0].to<JsonObject>();
   c["timeValid"] = c["broadcasts"][0]["names"] = true;
-  for (const char *k : {"possession", "down", "distance", "shortDownDistanceText"}) c["situation"][k] = true;
+  for (const char *k : {"possession", "down", "distance", "yardLine", "shortDownDistanceText"}) c["situation"][k] = true;
   JsonObject t = c["competitors"][0].to<JsonObject>();
   t["id"] = t["homeAway"] = t["score"] = t["curatedRank"]["current"] = t["records"][0]["summary"] = true;
-  t["team"]["abbreviation"] = t["team"]["color"] = true;
+  t["team"]["abbreviation"] = t["team"]["color"] = t["team"]["alternateColor"] = true;
   return f;
 }
 
@@ -123,12 +124,15 @@ inline bool readGame(JsonObjectConst e, Game &g) {
   g.down = c["situation"]["down"] | 0;
   g.distance = c["situation"]["distance"] | 0;
   g.goalToGo = strstr(c["situation"]["shortDownDistanceText"] | "", "Goal") != nullptr;
+  int yardLine = c["situation"]["yardLine"] | -1;  // counted from the home goal line
+  g.ball = yardLine > 0 && yardLine < 100 ? 100 - yardLine : -1;
   for (JsonObjectConst t : c["competitors"].as<JsonArrayConst>()) {
     Team &team = strcmp(t["homeAway"] | "", "home") == 0 ? g.home : g.away;
     team.id = atoi(t["id"] | "0");
     copyText(team.abbr, sizeof team.abbr, t["team"]["abbreviation"]);
     copyText(team.record, sizeof team.record, t["records"][0]["summary"]);
     team.color = strtoul(t["team"]["color"] | "404040", nullptr, 16);
+    team.altColor = strtoul(t["team"]["alternateColor"] | "ffffff", nullptr, 16);
     int rank = t["curatedRank"]["current"] | 0;
     team.rank = rank >= 1 && rank <= 25 ? rank : 0;
     team.score = atoi(t["score"] | "0");

@@ -7,6 +7,16 @@
 #include <utility>
 #include "face.h"
 
+// The team logos, which PlatformIO embeds in the firmware
+asm(R"(
+.section .rodata
+.global _binary_src_logos_bin_start
+.global _binary_src_logos_bin_end
+_binary_src_logos_bin_start: .incbin "logos.bin"
+_binary_src_logos_bin_end:
+.previous
+)");
+
 void present() {}
 
 struct FileReader {
