@@ -1,0 +1,32 @@
+web/timezones.json
+  s_98096af1b34b03::t_04a1d797713e9f 1
+src/settings.h
+  s_98096af1b34b03::t_04a1d797713e9f 1-44
+.github/workflows/release.yml
+  s_98096af1b34b03::t_04a1d797713e9f 6
+src/main.cpp
+  s_98096af1b34b03::t_04a1d797713e9f 4,8,13,40-45,47-48,53-55,57-65,70,92-95,164,169-171,240,242-243,249-252,254-256,268-273,296,299-302,304,310-385,389,399-401,439-440,457,460-461
+platformio.ini
+  s_98096af1b34b03::t_04a1d797713e9f 7-9
+tools/make_timezones.py
+  s_98096af1b34b03::t_04a1d797713e9f 1-20
+web/index.html
+  s_98096af1b34b03::t_04a1d797713e9f 1-164
+  s_98096af1b34b03::t_9d7959c0bb7a46 165-169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1e43022baea1046bb37db75ff2019126a4f6e1ee",
+  "prompts": {},
+  "sessions": {
+    "s_98096af1b34b03": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0b80c58b-c9d5-4fc0-be2d-c4870c3cda0a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
