@@ -1,0 +1,256 @@
+"""Runs the clock on this computer, with its real settings page and drawing code.
+
+    python3 tools/simulator/serve.py        then open http://localhost:8032
+
+Needs g++ and the libraries PlatformIO downloads (run `pio pkg install` once).
+Changes to web/ show up on reload; restart it after changing anything in src/.
+"""
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import urlopen
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+WORK = ROOT / ".pio" / "simulator"
+LEAGUES = {"cfb": 0, "mbb": 1, "wbb": 2}  # positions in LEAGUES in src/sports.h
+
+WEATHER = {  # name -> (label, WMO weather code, daytime)
+    "sun": ("Sunny", 0, 1), "moon": ("Clear night", 0, 0), "partly": ("Partly cloudy", 2, 1),
+    "cloud": ("Cloudy", 3, 1), "fog": ("Fog", 45, 1), "rain": ("Rain", 61, 1),
+    "snow": ("Snow", 73, 1), "storm": ("Thunderstorm", 95, 1),
+}
+
+
+def team(id, abbr, color, score, rank=99, record="8-4"):
+    return {"id": str(id), "score": str(score), "curatedRank": {"current": rank}, "records": [{"summary": record}],
+            "team": {"abbreviation": abbr, "color": color}}
+
+
+def example(label, league, state, status, period, clock, away, home, situation=None, network="ESPN"):
+    return label, league, {
+        "status": {"period": period, "displayClock": clock, "type": {"name": "STATUS_" + status, "state": state}},
+        "competitions": [{"timeValid": True, "broadcasts": [{"names": [network]}], "situation": situation,
+                          "competitors": [{**home, "homeAway": "home"}, {**away, "homeAway": "away"}]}]}
+
+
+def lou(score): return team(97, "LOU", "c9001f", score)
+def aub(score): return team(2, "AUB", "002b5c", score, 23)
+def ala(score): return team(333, "ALA", "9e1b32", score, 9, "12-1")
+def ill(score): return team(356, "ILL", "ff5f05", score, 1, "12-0")
+
+
+EXAMPLES = {
+    "upcoming": example("Football: upcoming", "cfb", "pre", "SCHEDULED", 0, "0:00", lou(0), aub(0)),
+    "live": example("Football: live", "cfb", "in", "IN_PROGRESS", 3, "14:32", lou(21), aub(24),
+                    {"possession": "2", "down": 3, "distance": 10, "shortDownDistanceText": "3rd & 10"}),
+    "goal": example("Football: first and goal", "cfb", "in", "IN_PROGRESS", 4, "0:48", lou(27), aub(24),
+                    {"possession": "97", "down": 1, "distance": 4, "shortDownDistanceText": "1st & Goal"}),
+    "half": example("Football: halftime", "cfb", "in", "HALFTIME", 2, "0:00", lou(14), aub(17)),
+    "ot": example("Football: double overtime", "cfb", "in", "IN_PROGRESS", 6, "0:00", lou(34), aub(34)),
+    "delay": example("Football: delayed", "cfb", "in", "DELAYED", 2, "8:11", lou(10), aub(7)),
+    "final": example("Football: final", "cfb", "post", "FINAL", 4, "0:00", lou(27), aub(31)),
+    "ppd": example("Football: postponed", "cfb", "post", "POSTPONED", 0, "0:00", lou(0), aub(0)),
+    "hoops": example("Basketball: live", "mbb", "in", "IN_PROGRESS", 2, "12:07", ala(58), ill(61), network="FS1"),
+    "hoopsend": example("Basketball: last minute", "mbb", "in", "IN_PROGRESS", 2, "45.2", ala(99), ill(101), network="FS1"),
+    "hoopsfinal": example("Basketball: overtime final", "mbb", "post", "FINAL", 3, "0:00", ala(104), ill(102), network="FS1"),
+    "women": example("Women's basketball: live", "wbb", "in", "IN_PROGRESS", 3, "5:20", ala(48), aub(51), network="SEC Network"),
+}
+
+
+def build():
+    libs = ROOT / ".pio" / "libdeps" / "clock"
+    gfx = next(iter(libs.glob("**/Adafruit_GFX.cpp")), None)
+    arduino_json = next(iter(libs.glob("ArduinoJson/src/ArduinoJson.h")), None)
+    if not gfx or not arduino_json:
+        sys.exit("The libraries aren't downloaded yet. Run: pio pkg install")
+    WORK.mkdir(parents=True, exist_ok=True)
+    print("Building the simulator...")
+    flags = [f"-DARDUINOJSON_ENABLE_{x}=0" for x in ("ARDUINO_STRING", "ARDUINO_STREAM", "ARDUINO_PRINT", "PROGMEM")]
+    result = subprocess.run(["g++", "-std=gnu++17", "-O1", "-w", *flags, "-include", "Arduino.h", f"-I{HERE / 'shim'}",
+                             f"-I{ROOT / 'src'}", f"-I{gfx.parent}", f"-I{arduino_json.parent}",
+                             str(HERE / "sim.cpp"), str(gfx), "-o", str(WORK / "sim")])
+    if result.returncode:
+        sys.exit("The simulator didn't compile.")
+
+
+class Simulator:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.process = subprocess.Popen([WORK / "sim"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.games, self.weather, self.shift = "real", "real", 0
+        self.real_weather, self.note = None, ""
+        self.saved = WORK / "settings.json"
+        if self.saved.exists():
+            ok, error = self.run("settings " + self.saved.read_text())
+            if not ok:
+                print("Ignoring saved settings:", error.decode())
+
+    def run(self, command):
+        with self.lock:
+            self.process.stdin.write(command.encode() + b"\n")
+            self.process.stdin.flush()
+            ok, size = self.process.stdout.readline().split()
+            return ok == b"1", self.process.stdout.read(int(size))
+
+    def now(self):
+        return int(time.time() + self.shift)
+
+    def settings(self, changes=None):
+        with self.lock:
+            ok, body = self.run("settings " + json.dumps(changes or {}))
+            if ok and changes:
+                self.saved.write_bytes(body)
+            return ok, body
+
+    def load_weather(self):
+        if self.weather == "real":
+            path = WORK / "weather.json"
+            path.write_bytes(urlopen(self.run("weatherurl")[1].decode(), timeout=10).read())
+            self.real_weather = json.loads(path.read_text())
+        else:
+            _, code, day = WEATHER[self.weather]
+            made_up = {"current": {"temperature_2m": 38}, "daily": {"temperature_2m_max": [52], "temperature_2m_min": [29],
+                       "sunrise": ["2026-01-01T06:50"], "sunset": ["2026-01-01T16:48"]}}
+            data = json.loads(json.dumps(self.real_weather or made_up))
+            data["current"].update(weather_code=code, is_day=day)
+            path = WORK / "weather-example.json"
+            path.write_text(json.dumps(data))
+        self.run(f"weather {path}")
+
+    def load_games(self):
+        now, files = self.now(), []
+        if self.games == "real":
+            for line in self.run(f"scoreurls {now}")[1].decode().splitlines():
+                league, group, url = line.split(" ", 2)
+                path = WORK / f"scores-{league}-{group}.json"
+                path.write_bytes(urlopen(url, timeout=20).read())
+                files.append(f"{league} {group} {path}")
+        else:
+            chosen = EXAMPLES.values() if self.games == "all" else [EXAMPLES[self.games]]
+            start = datetime.fromtimestamp(now // 3600 * 3600 + 7200, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+            for league, number in LEAGUES.items():
+                events = [{"id": str(100 * number + i + 1), "date": start, **event}
+                          for i, (_, l, event) in enumerate(chosen) if l == league]
+                path = WORK / f"example-{league}.json"
+                path.write_text(json.dumps({"events": events}, separators=(",", ":")))
+                files.append(f"{number} 0 {path}")
+        ok, count = self.run(f"scores {now} {int(self.games != 'real')} " + " ".join(files))
+        if not ok:
+            raise ValueError("the scoreboard couldn't be read")
+        return int(count)
+
+    def refresh_forever(self):
+        """Reloads when something relevant changes, or when it's time to check again."""
+        weather_key = games_key = None
+        weather_at = games_at = 0
+        while True:
+            try:
+                key = (self.weather, self.run("weatherurl")[1])
+                if key != weather_key or time.time() > weather_at:
+                    weather_key, weather_at = key, time.time() + 600
+                    self.load_weather()
+            except Exception as e:
+                weather_at = time.time() + 30
+                print("Weather failed:", e)
+            try:
+                s = json.loads(self.settings()[1])
+                key = (self.games, self.run(f"scoreurls {self.now()}")[1], json.dumps(s["follows"]), s["sports"], self.shift)
+                if key != games_key or time.time() > games_at:
+                    games_key, games_at = key, time.time() + 30
+                    count = self.load_games()
+                    self.note = ("Set Mode to Sports scores to see games." if not s["sports"]
+                                 else "Showing example games." if self.games != "real"
+                                 else "Add a team under Sports to see its games." if not s["follows"]
+                                 else f"{count} game{'' if count == 1 else 's'} that day.")
+            except Exception as e:
+                games_at = time.time() + 30
+                self.note = "Couldn't load the scores. Trying again soon."
+                print("Scores failed:", e)
+            time.sleep(0.3)
+
+    def state(self):
+        return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0, "note": self.note,
+                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in EXAMPLES.items()],
+                "weatherOptions": [["real", "Real weather"]] + [[k, v[0]] for k, v in WEATHER.items()]}
+
+    def change(self, changes):
+        if changes.get("games") in ("real", "all", *EXAMPLES):
+            self.games = changes["games"]
+        if changes.get("weather") in ("real", *WEATHER):
+            self.weather = changes["weather"]
+        if "time" in changes:
+            ok, epoch = self.run(f"epoch {changes['time']}") if changes["time"] else (True, None)
+            if ok:
+                self.shift = int(epoch) - int(time.time()) if epoch else 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, kind, body):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_settings(self, result):
+        ok, body = result
+        if ok:
+            self.answer(200, "application/json", b'{"version":0,"settings":' + body + b"}")
+        else:
+            self.answer(400, "text/plain", body)
+
+    def do_GET(self):
+        if self.path == "/":
+            page = (ROOT / "web" / "index.html").read_text()
+            marker = '<div id="settings" hidden>'
+            page = page.replace(marker, (HERE / "panel.html").read_text() + marker, 1)
+            self.answer(200, "text/html", page.encode())
+        elif self.path in ("/teams.json", "/timezones.json"):
+            self.answer(200, "application/json", (ROOT / "web" / self.path[1:]).read_bytes())
+        elif self.path == "/api/settings":
+            self.send_settings(sim.settings())
+        elif self.path == "/api/screen":
+            self.answer(200, "application/octet-stream", sim.run(f"frame {sim.now()}")[1])
+        elif self.path == "/sim":
+            self.answer(200, "application/json", json.dumps(sim.state()).encode())
+        else:
+            self.answer(404, "text/plain", b"not found")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/settings":
+            self.send_settings(sim.settings(body))
+        elif self.path == "/sim":
+            sim.change(body)
+            self.answer(200, "application/json", json.dumps(sim.state()).encode())
+        else:
+            self.answer(404, "text/plain", b"not found")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run the clock on this computer.")
+    parser.add_argument("--port", type=int, default=8032)
+    port = parser.parse_args().port
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        sys.exit(f"Can't use port {port} ({e.strerror}). Try another with --port.")
+    build()
+    sim = Simulator()
+    threading.Thread(target=sim.refresh_forever, daemon=True).start()
+    print(f"Open http://localhost:{port} (Ctrl+C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass

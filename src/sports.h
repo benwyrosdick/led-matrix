@@ -1,0 +1,189 @@
+#pragma once
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <time.h>
+
+// Reads ESPN's public scoreboard feed. It is unofficial, so it could change.
+
+struct League {
+  const char *key;       // used in the settings
+  const char *path;      // in ESPN's address
+  int periods;           // in regulation
+  const char *periodPrefix;  // "Q" for Q1..Q4, "H" for 1H and 2H
+};
+const League LEAGUES[] = {
+  {"cfb", "football/college-football", 4, "Q"},
+  {"mbb", "basketball/mens-college-basketball", 2, "H"},
+  {"wbb", "basketball/womens-college-basketball", 4, "Q"},
+};
+const int LEAGUE_COUNT = sizeof LEAGUES / sizeof LEAGUES[0];
+
+inline int findLeague(const char *key) {
+  for (int i = 0; i < LEAGUE_COUNT; i++) {
+    if (key && strcmp(LEAGUES[i].key, key) == 0) return i;
+  }
+  return -1;
+}
+
+struct Team {
+  int id = 0;
+  char abbr[6] = "";
+  char record[8] = "";
+  uint32_t color = 0;  // 0xRRGGBB
+  int rank = 0;        // 0 when not in the top 25
+  int score = 0;
+};
+
+enum GamePhase { LIVE, UPCOMING, FINISHED };  // in the order they are shown
+
+struct Game {
+  uint32_t id = 0;
+  int league = 0, group = 0;
+  int32_t day = 0;
+  time_t start = 0;
+  bool timeKnown = true;
+  GamePhase phase = UPCOMING;
+  int period = 0;
+  char clock[8] = "";
+  char status[24] = "";     // ESPN's name, without STATUS_
+  char network[7] = "";
+  Team away, home;
+  int possession = 0;       // team id, football only
+  int down = 0, distance = 0;
+  bool goalToGo = false;
+  uint32_t fetchedAt = 0;   // millis()
+};
+
+inline void copyText(char *to, size_t size, const char *from) { snprintf(to, size, "%s", from ? from : ""); }
+
+inline int32_t daysFromCivil(int y, int m, int d) {
+  y -= m <= 2;
+  int era = y / 400, yoe = y - era * 400;
+  int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+// "2026-12-30T16:30Z"
+inline time_t parseUtc(const char *iso) {
+  int y, mo, d, h, mi;
+  if (!iso || sscanf(iso, "%d-%d-%dT%d:%d", &y, &mo, &d, &h, &mi) != 5) return 0;
+  return (time_t)daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60;
+}
+
+// ESPN files games under the US Eastern date. The day changes around 4 AM
+// Eastern, so late games and last night's results stay up until then.
+inline int32_t sportsDay(time_t now) { return (now - 9 * 3600) / 86400; }
+
+inline void formatDay(int32_t day, char *buf, size_t size) {
+  time_t noon = (time_t)day * 86400 + 43200;
+  tm t;
+  gmtime_r(&noon, &t);
+  strftime(buf, size, "%Y%m%d", &t);
+}
+
+inline void shortNetwork(char *to, size_t size, const char *name) {
+  if (!name) name = "";
+  if (strcmp(name, "SEC Network") == 0) name = "SECN";
+  else if (strcmp(name, "ACC Network") == 0) name = "ACCN";
+  else if (strcmp(name, "USA Net") == 0) name = "USA";
+  else if (strcmp(name, "Peacock") == 0) name = "PCOCK";
+  if (strlen(name) >= size) name = "";  // too long for the panel
+  size_t i = 0;
+  for (; name[i]; i++) to[i] = toupper((unsigned char)name[i]);
+  to[i] = 0;
+}
+
+inline JsonDocument eventFilter() {
+  JsonDocument f;
+  f["id"] = f["date"] = true;
+  f["status"]["period"] = f["status"]["displayClock"] = true;
+  f["status"]["type"]["name"] = f["status"]["type"]["state"] = true;
+  JsonObject c = f["competitions"][0].to<JsonObject>();
+  c["timeValid"] = c["broadcasts"][0]["names"] = true;
+  for (const char *k : {"possession", "down", "distance", "shortDownDistanceText"}) c["situation"][k] = true;
+  JsonObject t = c["competitors"][0].to<JsonObject>();
+  t["id"] = t["homeAway"] = t["score"] = t["curatedRank"]["current"] = t["records"][0]["summary"] = true;
+  t["team"]["abbreviation"] = t["team"]["color"] = true;
+  return f;
+}
+
+inline bool readGame(JsonObjectConst e, Game &g) {
+  JsonObjectConst c = e["competitions"][0];
+  g.id = strtoul(e["id"] | "0", nullptr, 10);
+  g.start = parseUtc(e["date"]);
+  g.timeKnown = c["timeValid"] | true;
+  const char *state = e["status"]["type"]["state"] | "pre";
+  g.phase = strcmp(state, "in") == 0 ? LIVE : strcmp(state, "post") == 0 ? FINISHED : UPCOMING;
+  const char *name = e["status"]["type"]["name"] | "";
+  copyText(g.status, sizeof g.status, strncmp(name, "STATUS_", 7) == 0 ? name + 7 : name);
+  g.period = e["status"]["period"] | 0;
+  copyText(g.clock, sizeof g.clock, e["status"]["displayClock"]);
+  shortNetwork(g.network, sizeof g.network, c["broadcasts"][0]["names"][0]);
+  g.possession = atoi(c["situation"]["possession"] | "0");
+  g.down = c["situation"]["down"] | 0;
+  g.distance = c["situation"]["distance"] | 0;
+  g.goalToGo = strstr(c["situation"]["shortDownDistanceText"] | "", "Goal") != nullptr;
+  for (JsonObjectConst t : c["competitors"].as<JsonArrayConst>()) {
+    Team &team = strcmp(t["homeAway"] | "", "home") == 0 ? g.home : g.away;
+    team.id = atoi(t["id"] | "0");
+    copyText(team.abbr, sizeof team.abbr, t["team"]["abbreviation"]);
+    copyText(team.record, sizeof team.record, t["records"][0]["summary"]);
+    team.color = strtoul(t["team"]["color"] | "404040", nullptr, 16);
+    int rank = t["curatedRank"]["current"] | 0;
+    team.rank = rank >= 1 && rank <= 25 ? rank : 0;
+    team.score = atoi(t["score"] | "0");
+  }
+  return g.id && g.home.id && g.away.id;
+}
+
+// Calls onGame for each game. A full scoreboard is far bigger than the ESP32's
+// memory, so this reads one game at a time. Returns false if it was cut short.
+// Reader needs read(), readBytes() and unread().
+template <typename Reader, typename Callback>
+bool readScoreboard(Reader &in, Callback onGame) {
+  const char *marker = "\"events\":[";
+  for (size_t matched = 0; marker[matched];) {
+    int c = in.read();
+    if (c < 0) return false;
+    matched = c == marker[matched] ? matched + 1 : c == marker[0] ? 1 : 0;
+  }
+  JsonDocument filter = eventFilter();
+  for (;;) {
+    int c = in.read();
+    if (c < 0) return false;
+    if (c == ']') return true;
+    if (c != '{') continue;  // commas and spaces
+    in.unread(c);
+    JsonDocument doc;
+    if (deserializeJson(doc, in, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(30))) return false;
+    Game g;
+    if (readGame(doc.as<JsonObjectConst>(), g)) onGame(g);
+  }
+}
+
+// "Q3", "2H", "OT", "2OT"
+inline void periodLabel(const Game &g, char *buf, size_t size) {
+  const League &l = LEAGUES[g.league];
+  int extra = g.period - l.periods;
+  if (extra == 1) snprintf(buf, size, "OT");
+  else if (extra > 1) snprintf(buf, size, "%dOT", extra);
+  else if (l.periodPrefix[0] == 'H') snprintf(buf, size, "%dH", g.period);
+  else snprintf(buf, size, "Q%d", g.period);
+}
+
+// The status line for anything but a game waiting to start
+inline void statusText(const Game &g, char *buf, size_t size) {
+  char period[8];
+  periodLabel(g, period, sizeof period);
+  if (strstr(g.status, "POSTPONED")) snprintf(buf, size, "PPD");
+  else if (strstr(g.status, "CANCEL")) snprintf(buf, size, "CANCELED");
+  else if (strstr(g.status, "DELAY")) snprintf(buf, size, "DELAYED");
+  else if (g.phase == FINISHED) {
+    if (g.period > LEAGUES[g.league].periods) snprintf(buf, size, "FINAL/%s", period);
+    else snprintf(buf, size, "FINAL");
+  }
+  else if (strstr(g.status, "HALFTIME")) snprintf(buf, size, "HALFTIME");
+  else if (strstr(g.status, "END_PERIOD")) snprintf(buf, size, "END %s", period);
+  else if (!g.clock[0] || strcmp(g.clock, "0:00") == 0) snprintf(buf, size, "%s", period);
+  else snprintf(buf, size, "%s %s", period, g.clock);
+}

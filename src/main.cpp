@@ -9,17 +9,20 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
+#include <algorithm>
 #include <time.h>
-#include "settings.h"
+#include <vector>
+#include "face.h"
 #if __has_include("secrets.h")
 #include "secrets.h"  // local builds only; released firmware uses the saved details
 #endif
 
 const uint32_t WEATHER_INTERVAL = 10 * 60 * 1000;  // ms
+const uint32_t SPORTS_INTERVAL = 5 * 60 * 1000;     // with no game on
+const uint32_t LIVE_INTERVAL = 30 * 1000;          // during games
 const uint32_t RETRY_INTERVAL = 30 * 1000;
 const uint32_t UPDATE_INTERVAL = 15 * 60 * 1000;
 const uint32_t HEALTH_TIMEOUT = 10 * 60 * 1000;    // undo an update that can't get online
-const uint32_t STALE_AFTER = 60 * 60 * 1000;       // hide weather older than this
 
 // Labels on 30-pin DevKits: GPIO 17 = TX2, GPIO 16 = RX2
 HUB75_I2S_CFG::i2s_pins pins = {
@@ -30,22 +33,7 @@ HUB75_I2S_CFG::i2s_pins pins = {
   4, 15, 16           // LAT, OE, CLK
 };
 
-struct Weather {
-  bool valid = false;
-  int temp = 0, high = 0, low = 0, code = 0;
-  bool isDay = true;
-  int sunrise = -1, sunset = -1;  // minutes after midnight, -1 if unknown
-  uint32_t fetchedAt = 0;
-};
-
 MatrixPanel_I2S_DMA *display = nullptr;
-GFXcanvas16 canvas(64, 32);  // everything is drawn here first, so the settings page can show it too
-// Shared between the main loop and networkTask, guarded by stateLock
-Weather weather;
-Settings settings;
-uint32_t weatherRequest = 0;  // goes up when a settings change makes the weather outdated
-
-SemaphoreHandle_t stateLock;
 Preferences prefs;
 WebServer server(80);
 bool redraw = false;
@@ -57,26 +45,14 @@ volatile int updateLatest = 0;
 volatile bool updateRequested = false;  // the page's button was pressed
 volatile int updatePercent = -1;  // -1 when no update is downloading
 
-uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return display->color565(r, g, b); }
-
 extern const char indexHtml[] asm("_binary_web_index_html_start");
+extern const char teamsJson[] asm("_binary_web_teams_json_start");
 extern const char timezonesJson[] asm("_binary_web_timezones_json_start");
-
-// "2026-12-29T06:50" -> 410
-int minutesOfDay(const char *iso) {
-  int hour, minute;
-  if (!iso || sscanf(iso, "%*d-%*d-%*dT%d:%d", &hour, &minute) != 2) return -1;
-  return hour * 60 + minute;
-}
 
 bool fetchWeather() {
   xSemaphoreTake(stateLock, portMAX_DELAY);
   uint32_t request = weatherRequest;
-  String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(settings.lat, 4) +
-               "&longitude=" + String(settings.lon, 4) +
-               "&current=temperature_2m,weather_code,is_day"
-               "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=1"
-               "&temperature_unit=" + (settings.celsius ? "celsius" : "fahrenheit");
+  String url = weatherUrl(settings);
   xSemaphoreGive(stateLock);
 
   WiFiClientSecure client;
@@ -93,25 +69,120 @@ bool fetchWeather() {
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, http.getString());
   http.end();
-  if (err || !doc["current"]["temperature_2m"].is<float>()) {
+  Weather w;
+  if (err || !readWeather(doc, w)) {
     Serial.printf("weather: bad response (%s)\n", err.c_str());
     return false;
   }
-  Weather w;
-  w.valid = true;
-  w.temp = lroundf(doc["current"]["temperature_2m"].as<float>());
-  w.code = doc["current"]["weather_code"];
-  w.isDay = doc["current"]["is_day"].as<int>() == 1;
-  w.high = lroundf(doc["daily"]["temperature_2m_max"][0].as<float>());
-  w.low = lroundf(doc["daily"]["temperature_2m_min"][0].as<float>());
-  w.sunrise = minutesOfDay(doc["daily"]["sunrise"][0]);
-  w.sunset = minutesOfDay(doc["daily"]["sunset"][0]);
-  w.fetchedAt = millis();
   xSemaphoreTake(stateLock, portMAX_DELAY);
   if (request == weatherRequest) weather = w;  // else settings changed meanwhile
   xSemaphoreGive(stateLock);
   Serial.printf("weather: %d high %d low %d code %d\n", w.temp, w.high, w.low, w.code);
   return true;
+}
+
+// Buffers a download, because reading it one byte at a time is slow
+class DownloadReader {
+ public:
+  explicit DownloadReader(NetworkClient &client) : client(client) {}
+  int read() {
+    if (pushed >= 0) {
+      int c = pushed;
+      pushed = -1;
+      return c;
+    }
+    if (pos == size && !fill()) return -1;
+    return buffer[pos++];
+  }
+  size_t readBytes(char *to, size_t length) {
+    size_t n = 0;
+    for (int c; n < length && (c = read()) >= 0;) to[n++] = c;
+    return n;
+  }
+  void unread(int c) { pushed = c; }
+
+ private:
+  bool fill() {
+    for (uint32_t started = millis(); millis() - started < 10000; delay(2)) {
+      int n = client.available() ? client.read(buffer, sizeof buffer) : 0;
+      if (n > 0) {
+        pos = 0;
+        size = n;
+        return true;
+      }
+      if (!client.connected() && !client.available()) return false;
+    }
+    return false;
+  }
+  NetworkClient &client;
+  uint8_t buffer[1024];
+  size_t pos = 0, size = 0;
+  int pushed = -1;
+};
+
+// Adds the followed games from one scoreboard to found
+bool fetchScoreboard(int league, int group, int32_t day, const Settings &s, std::vector<Game> &found) {
+  String url = scoreboardUrl(league, group, day);
+  WiFiClientSecure client;
+  client.useBuiltinCACertBundle();
+  HTTPClient http;
+  http.useHTTP10(true);  // so the reply isn't split into chunks
+  http.setTimeout(10000);
+  if (!http.begin(client, url)) return false;
+  int status = http.GET();
+  bool ok = false;
+  if (status == 200) {
+    DownloadReader reader(client);
+    ok = readScoreboard(reader, [&](Game &g) {
+      g.league = league;
+      g.group = group;
+      g.day = day;
+      g.fetchedAt = millis();
+      if (isFollowed(g, s)) addGame(found, g);
+    });
+  }
+  http.end();
+  if (!ok) Serial.printf("sports: %s group %d failed, HTTP %d\n", LEAGUES[league].key, group, status);
+  return ok;
+}
+
+// Updates the games and returns how long to wait before the next time
+uint32_t fetchSports() {
+  xSemaphoreTake(stateLock, portMAX_DELAY);
+  uint32_t request = sportsRequest;
+  Settings s = settings;
+  std::vector<Game> old = games;
+  xSemaphoreGive(stateLock);
+
+  uint32_t started = millis();
+  int32_t day = sportsDay(time(nullptr));
+  std::vector<Game> found;
+  bool ok = true;
+  for (int i = 0; s.sports && i < s.followCount; i++) {
+    const Follow &f = s.follows[i];
+    bool done = false;
+    for (int j = 0; j < i; j++) done |= s.follows[j].league == f.league && s.follows[j].group == f.group;
+    if (done || fetchScoreboard(f.league, f.group, day, s, found)) continue;
+    ok = false;  // keep what we had for these
+    for (const Game &g : old) {
+      if (g.league == f.league && g.group == f.group && g.day == day && isFollowed(g, s)) addGame(found, g);
+    }
+  }
+  sortGames(found);
+  time_t now = time(nullptr);
+  bool active = std::any_of(found.begin(), found.end(), [&](const Game &g) {
+    return g.phase == LIVE || (g.phase == UPCOMING && g.start - now < 600);
+  });
+
+  xSemaphoreTake(stateLock, portMAX_DELAY);
+  bool current = request == sportsRequest;
+  if (current) games = found;
+  xSemaphoreGive(stateLock);
+  uint32_t took = millis() - started;
+  if (s.sports) Serial.printf("sports: %u games in %u ms, %u bytes free\n", (unsigned)found.size(), (unsigned)took, (unsigned)ESP.getFreeHeap());
+  if (!current) return 0;
+  // Big downloads are spaced out so they don't run back to back
+  return !ok || active ? std::max(LIVE_INTERVAL, took * 3) : SPORTS_INTERVAL;
 }
 
 // Tells the Arduino core to leave a new update unconfirmed. Until networkTask
@@ -189,6 +260,7 @@ bool checkForUpdate() {
 // All internet requests run here, so a slow one never freezes the clock
 void networkTask(void *) {
   uint32_t nextWeather = 0, nextUpdate = 0, lastRequest = 0;
+  uint32_t nextSports = 0, lastSportsRequest = 0;
   for (;;) {
     uint32_t now = millis();
     // Checking certificates needs the right date
@@ -197,6 +269,12 @@ void networkTask(void *) {
     if (online && (request != lastRequest || (int32_t)(now - nextWeather) >= 0)) {
       lastRequest = request;
       nextWeather = now + (fetchWeather() ? WEATHER_INTERVAL : RETRY_INTERVAL);
+    }
+    uint32_t wanted = sportsRequest;
+    if (online && (wanted != lastSportsRequest || (int32_t)(now - nextSports) >= 0)) {
+      lastSportsRequest = wanted;
+      uint32_t wait = fetchSports();
+      nextSports = millis() + wait;
     }
     if (FW_VERSION > 0 && online && (updateRequested || (int32_t)(now - nextUpdate) >= 0)) {
       updateRequested = false;
@@ -215,179 +293,6 @@ void networkTask(void *) {
 void present() {
   display->drawRGBBitmap(0, 0, canvas.getBuffer(), canvas.width(), canvas.height());
   display->flipDMABuffer();
-}
-
-void drawCloud(int x, int y, uint16_t c) {
-  canvas.fillCircle(x + 3, y + 5, 2, c);
-  canvas.fillCircle(x + 6, y + 3, 3, c);
-  canvas.fillCircle(x + 10, y + 5, 2, c);
-  canvas.fillRect(x + 3, y + 5, 8, 3, c);
-}
-
-// 13x13 icon from a WMO weather code
-void drawIcon(int x, int y, int code, bool isDay) {
-  uint16_t yellow = rgb(255, 180, 0), grey = rgb(130, 130, 150);
-  uint16_t blue = rgb(0, 90, 255), white = rgb(255, 255, 255);
-  if (code <= 2) {
-    if (isDay) {
-      canvas.fillCircle(x + 6, y + 6, 3, yellow);
-      const int8_t rays[8][2] = {{6, 0}, {6, 12}, {0, 6}, {12, 6}, {2, 2}, {10, 2}, {2, 10}, {10, 10}};
-      for (auto &r : rays) canvas.drawPixel(x + r[0], y + r[1], yellow);
-    } else {
-      canvas.fillCircle(x + 6, y + 6, 5, rgb(200, 200, 160));
-      canvas.fillCircle(x + 9, y + 4, 4, 0);
-    }
-    if (code == 2) drawCloud(x, y + 5, grey);
-  } else if (code == 3) {
-    drawCloud(x, y + 2, grey);
-  } else if (code == 45 || code == 48) {
-    for (int i = 0; i < 4; i++) canvas.drawFastHLine(x + (i % 2), y + 2 + i * 3, 11, grey);
-  } else {
-    drawCloud(x, y, grey);
-    bool snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
-    if (code >= 95) {
-      canvas.drawLine(x + 7, y + 8, x + 5, y + 10, yellow);
-      canvas.drawLine(x + 5, y + 10, x + 8, y + 10, yellow);
-      canvas.drawLine(x + 8, y + 10, x + 6, y + 12, yellow);
-    } else {
-      for (int i = 0; i < 3; i++) {
-        int px = x + 3 + i * 3, py = y + 9 + (i % 2);
-        canvas.drawPixel(px, py, snow ? white : blue);
-        canvas.drawPixel(snow ? px + 1 : px, snow ? py + 2 : py + 1, snow ? white : blue);
-      }
-    }
-  }
-}
-
-void showMessage(const char *top, const char *bottom) {
-  canvas.fillScreen(0);
-  canvas.setTextSize(1);
-  canvas.setTextColor(rgb(0, 160, 255));
-  canvas.setCursor(2, 6);
-  canvas.print(top);
-  canvas.setCursor(2, 18);
-  canvas.print(bottom);
-  present();
-}
-
-// Sunrise or sunset: an arrow up or down, then the time
-void drawSunTime(int x, int y, int minutes, bool rising, bool hour24) {
-  uint16_t color = rising ? rgb(255, 180, 0) : rgb(255, 90, 0);
-  for (int i = 0; i < 3; i++) {  // arrowhead
-    canvas.drawFastHLine(x + 2 - i, rising ? y + i : y + 6 - i, 1 + 2 * i, color);
-  }
-  canvas.drawFastVLine(x + 2, y, 7, color);
-  char buf[12];
-  int hour = minutes / 60;
-  snprintf(buf, sizeof buf, hour24 ? "%02d:%02d" : "%d:%02d", hour24 ? hour : (hour + 11) % 12 + 1, minutes % 60);
-  canvas.setTextColor(color);
-  canvas.setCursor(x + 7, y);
-  canvas.print(buf);
-}
-
-void drawClock(const tm &t, time_t now) {
-  xSemaphoreTake(stateLock, portMAX_DELAY);
-  Weather w = weather;
-  Settings s = settings;
-  xSemaphoreGive(stateLock);
-  bool fresh = w.valid && millis() - w.fetchedAt < STALE_AFTER;
-
-  canvas.fillScreen(0);
-
-  // Time: 12x16 digits, centred, with a narrow blinking colon
-  char hour[4], minute[4], buf[12];
-  if (s.hour24) snprintf(hour, sizeof hour, "%02d", t.tm_hour % 24);
-  else snprintf(hour, sizeof hour, "%d", (t.tm_hour + 11) % 12 + 1);
-  snprintf(minute, sizeof minute, "%02d", t.tm_min % 60);
-  int hourWidth = strlen(hour) * 12;
-  bool ampm = s.ampm && !s.hour24;
-  int width = hourWidth + 4 + 22 + (ampm ? 13 : 0);  // at most 63 of 64 pixels
-  int x = (64 - width) / 2;
-  uint16_t timeColor = rgb(255, 255, 255);
-  canvas.setTextSize(2);
-  canvas.setTextColor(timeColor);
-  canvas.setCursor(x, 1);
-  canvas.print(hour);
-  if (t.tm_sec % 2 == 0) {
-    canvas.fillRect(x + hourWidth, 4, 2, 2, timeColor);
-    canvas.fillRect(x + hourWidth, 10, 2, 2, timeColor);
-  }
-  canvas.setCursor(x + hourWidth + 4, 1);
-  canvas.print(minute);
-  if (ampm) {
-    canvas.setTextSize(1);
-    canvas.setTextColor(rgb(130, 130, 150));
-    canvas.setCursor(x + hourWidth + 4 + 24, 1);
-    canvas.print(t.tm_hour < 12 ? "AM" : "PM");
-  }
-
-  // Weather text that is turned on; high and low share a screen
-  enum Page { TEMP, RANGE, SUNRISE, SUNSET };
-  Page pages[4];
-  int count = 0;
-  if (s.showTemp) pages[count++] = TEMP;
-  if (s.showHigh || s.showLow) pages[count++] = RANGE;
-  if (s.showSunrise && w.sunrise >= 0) pages[count++] = SUNRISE;
-  if (s.showSunset && w.sunset >= 0) pages[count++] = SUNSET;
-
-  // Centres each line in the space right of the icon, or across the panel without it
-  const int start = s.showIcon ? 16 : 0;
-  auto left = [&](int width) { return start + (64 - start - width) / 2; };
-  if (s.showIcon && fresh) drawIcon(1, 18, w.code, w.isDay);
-
-  // Date, in the middle of the space if there is no weather text
-  strftime(buf, sizeof buf, "%a ", &t);
-  String date = String(buf) + String(t.tm_mday);
-  canvas.setTextSize(1);
-  canvas.setTextColor(rgb(0, 160, 255));
-  canvas.setCursor(left(date.length() * 6 - 1), count ? 17 : 21);
-  canvas.print(date);
-
-  const int y = 25;
-  if (count && !fresh) {
-    canvas.setTextColor(rgb(130, 130, 150));
-    canvas.setCursor(left(11), y);
-    canvas.print("--");
-  } else if (count) {
-    switch (pages[(now / 5) % count]) {
-      case TEMP: {
-        uint16_t color = rgb(0, 255, 80);
-        String temp(w.temp);
-        int x = left(temp.length() * 6 + 9);
-        canvas.setTextColor(color);
-        canvas.setCursor(x, y);
-        canvas.print(temp);
-        x += temp.length() * 6;
-        canvas.drawRect(x, y, 3, 3, color);  // degree sign
-        canvas.setCursor(x + 4, y);
-        canvas.print(s.celsius ? "C" : "F");
-        break;
-      }
-      case RANGE: {
-        String high = s.showHigh ? "H" + String(w.high) : String("");
-        String low = s.showLow ? "L" + String(w.low) : String("");
-        int chars = high.length() + low.length();
-        int gap = s.showHigh && s.showLow ? constrain(48 - 6 * chars, 0, 3) : 0;
-        int x = left(chars * 6 + gap - 1);
-        canvas.setTextColor(rgb(255, 90, 0));
-        canvas.setCursor(x, y);
-        canvas.print(high);
-        canvas.setTextColor(rgb(0, 160, 255));
-        canvas.setCursor(x + high.length() * 6 + gap, y);
-        canvas.print(low);
-        break;
-      }
-      case SUNRISE:
-      case SUNSET: {
-        bool rising = pages[(now / 5) % count] == SUNRISE;
-        int minutes = rising ? w.sunrise : w.sunset;
-        int digits = s.hour24 || (minutes / 60 + 11) % 12 + 1 >= 10 ? 5 : 4;
-        drawSunTime(left(7 + digits * 6 - 1), y, minutes, rising, s.hour24);
-        break;
-      }
-    }
-  }
-  present();
 }
 
 void loadSettings() {
@@ -458,6 +363,11 @@ void handleSave() {
     return;
   }
   bool newWeather = changed.lat != settings.lat || changed.lon != settings.lon || changed.celsius != settings.celsius;
+  bool newSports = changed.sports != settings.sports || changed.followCount != settings.followCount;
+  for (int i = 0; i < changed.followCount && !newSports; i++) {
+    const Follow &a = changed.follows[i], &b = settings.follows[i];
+    newSports = a.league != b.league || a.kind != b.kind || a.id != b.id || a.group != b.group;
+  }
   if (changed.tz != settings.tz) {
     setenv("TZ", changed.tz.c_str(), 1);
     tzset();
@@ -469,6 +379,7 @@ void handleSave() {
     weather.valid = false;
     weatherRequest++;
   }
+  if (newSports) sportsRequest++;
   xSemaphoreGive(stateLock);
   redraw = true;
   Serial.println("settings: saved");
@@ -483,6 +394,7 @@ void startWebServer() {
     server.sendHeader("Cache-Control", "no-cache");
     server.send_P(200, "text/html", indexHtml);
   });
+  server.on("/teams.json", HTTP_GET, [] { server.send_P(200, "application/json", teamsJson); });
   server.on("/timezones.json", HTTP_GET, [] { server.send_P(200, "application/json", timezonesJson); });
   server.on("/api/screen", HTTP_GET, [] {  // 64x32 pixels, RGB565, little-endian
     server.sendHeader("Cache-Control", "no-store");
@@ -576,7 +488,7 @@ void loop() {
     last = now;
     tm t;
     localtime_r(&now, &t);
-    drawClock(t, now);
+    drawScreen(t, now);
   }
   delay(20);
 }
