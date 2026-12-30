@@ -42,6 +42,7 @@ struct Game {
   int32_t day = 0;
   time_t start = 0;
   bool timeKnown = true;
+  bool playoff = false;     // College Football Playoff
   GamePhase phase = UPCOMING;
   int period = 0;
   char clock[8] = "";
@@ -104,7 +105,7 @@ inline JsonDocument eventFilter() {
   f["status"]["period"] = f["status"]["displayClock"] = true;
   f["status"]["type"]["name"] = f["status"]["type"]["state"] = true;
   JsonObject c = f["competitions"][0].to<JsonObject>();
-  c["timeValid"] = c["broadcasts"][0]["names"] = true;
+  c["timeValid"] = c["broadcasts"][0]["names"] = c["notes"][0]["headline"] = true;
   for (const char *k : {"possession", "down", "distance", "yardLine", "shortDownDistanceText"}) c["situation"][k] = true;
   JsonObject t = c["competitors"][0].to<JsonObject>();
   t["id"] = t["homeAway"] = t["score"] = t["curatedRank"]["current"] = t["records"][0]["summary"] = true;
@@ -117,6 +118,9 @@ inline bool readGame(JsonObjectConst e, Game &g) {
   g.id = strtoul(e["id"] | "0", nullptr, 10);
   g.start = parseUtc(e["date"]);
   g.timeKnown = c["timeValid"] | true;
+  for (JsonObjectConst note : c["notes"].as<JsonArrayConst>()) {  // like "College Football Playoff Semifinal at the ..."
+    if (strncmp(note["headline"] | "", "College Football Playoff", 24) == 0) g.playoff = true;
+  }
   const char *state = e["status"]["type"]["state"] | "pre";
   g.phase = strcmp(state, "in") == 0 ? LIVE : strcmp(state, "post") == 0 ? FINISHED : UPCOMING;
   const char *name = e["status"]["type"]["name"] | "";

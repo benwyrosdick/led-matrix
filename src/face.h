@@ -85,6 +85,7 @@ bool isFollowed(const Game &g, const Settings &s) {
     if (f.league != g.league || f.group != g.group) continue;
     if (f.kind == Follow::CONFERENCE) return true;  // the download is only that conference
     if (f.kind == Follow::TOP25 && (g.home.rank || g.away.rank)) return true;
+    if (f.kind == Follow::PLAYOFF && g.playoff) return true;
     if (f.kind == Follow::TEAM && (g.home.id == f.id || g.away.id == f.id)) return true;
   }
   return false;

@@ -3,16 +3,17 @@
 #include <ArduinoJson.h>
 #include "sports.h"
 
-// A team, a conference or a top 25 whose games to show
+// A team, a conference, a top 25 or a playoff whose games to show
 struct Follow {
-  enum Kind { TEAM, CONFERENCE, TOP25 };
+  enum Kind { TEAM, CONFERENCE, TOP25, PLAYOFF };
   int league = 0;
   Kind kind = TEAM;
   int id = 0;     // team id, for teams
   int group = 0;  // ESPN's id for the set of games to download, 0 for its default
   char name[48] = "";
 };
-const char *const FOLLOW_KINDS[] = {"team", "conf", "top25"};
+const char *const FOLLOW_KINDS[] = {"team", "conf", "top25", "playoff"};
+const int FOLLOW_KIND_COUNT = sizeof FOLLOW_KINDS / sizeof FOLLOW_KINDS[0];
 const int MAX_FOLLOWS = 20;
 
 // Everything the settings page can change. To add a setting: add a field here,
@@ -97,8 +98,8 @@ struct Settings {
         to.league = findLeague(f["league"]);
         const char *kind = f["kind"] | "", *name = f["name"] | "";
         int k = 0;
-        while (k < 3 && strcmp(kind, FOLLOW_KINDS[k]) != 0) k++;
-        if (to.league < 0 || k == 3 || !name[0] || strlen(name) >= sizeof to.name) return "invalid team";
+        while (k < FOLLOW_KIND_COUNT && strcmp(kind, FOLLOW_KINDS[k]) != 0) k++;
+        if (to.league < 0 || k == FOLLOW_KIND_COUNT || !name[0] || strlen(name) >= sizeof to.name) return "invalid team";
         to.kind = (Follow::Kind)k;
         to.id = f["id"] | 0;
         to.group = f["group"] | 0;

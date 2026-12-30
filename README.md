@@ -53,7 +53,7 @@ There is no password, so anyone on your network can change these settings.
 
 ## Sports mode
 
-Set **Mode** to **Sports scores** and add what you follow: a team, a conference or a top 25. College football and men's and women's college basketball are supported.
+Set **Mode** to **Sports scores** and add what you follow: a team, a conference, a top 25 or the College Football Playoff. College football and men's and women's college basketball are supported.
 
 When there are games that day, the panel takes turns showing them, with live games first:
 
