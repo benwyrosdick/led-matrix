@@ -29,6 +29,8 @@
   #results button { display:block; width:100%; text-align:left; margin-top:8px; }
   #status { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--text); color:var(--bg); border-radius:8px; padding:8px 16px; max-width:90vw; }
   #status.bad { background:var(--bad); }
+  #screen { display:block; width:100%; margin-top:16px; background:#08090b; border-radius:12px; transition:opacity .3s; }
+  #screen.stale { opacity:.35; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -36,6 +38,8 @@
 <main>
   <h1>LED Clock</h1>
   <p class="dim" id="about">Connecting…</p>
+
+  <canvas id="screen" width="640" height="320" role="img" aria-label="Live view of the clock's display" hidden></canvas>
 
   <div id="settings" hidden>
     <section>
@@ -226,6 +230,32 @@ $('check').addEventListener('click', async () => {
   }
   $('check').disabled = false;
 });
+
+// Live view: draws each pixel as a round LED, and pauses while the page is hidden
+async function drawScreen() {
+  const view = $('screen');
+  if (!document.hidden) {
+    try {
+      const r = await fetch('/api/screen', { signal: AbortSignal.timeout(4000) });
+      if (!r.ok) throw new Error();
+      const pixels = new DataView(await r.arrayBuffer());
+      const ctx = view.getContext('2d');
+      ctx.clearRect(0, 0, 640, 320);
+      for (let i = 0; i < 64 * 32; i++) {
+        const c = pixels.getUint16(i * 2, true);
+        const [red, green, blue] = [(c >> 11) * 255 / 31, (c >> 5 & 63) * 255 / 63, (c & 31) * 255 / 31];
+        ctx.fillStyle = c ? `rgb(${red} ${green} ${blue})` : '#17191d';
+        ctx.beginPath();
+        ctx.arc(i % 64 * 10 + 5, Math.floor(i / 64) * 10 + 5, 4.2, 0, 7);
+        ctx.fill();
+      }
+      view.hidden = false;
+      view.classList.remove('stale');
+    } catch { view.classList.add('stale'); } // dimmed while the clock is unreachable
+  }
+  setTimeout(drawScreen, 500);
+}
+drawScreen();
 
 request().then(show).catch(() => $('about').textContent = "The clock isn't responding. Reload to try again.");
 </script>

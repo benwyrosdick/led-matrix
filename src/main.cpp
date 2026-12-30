@@ -38,6 +38,7 @@ struct Weather {
 };
 
 MatrixPanel_I2S_DMA *display = nullptr;
+GFXcanvas16 canvas(64, 32);  // everything is drawn here first, so the settings page can show it too
 // Shared between the main loop and networkTask, guarded by stateLock
 Weather weather;
 Settings settings;
@@ -209,11 +210,17 @@ void networkTask(void *) {
   }
 }
 
+// Puts the finished image on the panel
+void present() {
+  display->drawRGBBitmap(0, 0, canvas.getBuffer(), canvas.width(), canvas.height());
+  display->flipDMABuffer();
+}
+
 void drawCloud(int x, int y, uint16_t c) {
-  display->fillCircle(x + 3, y + 5, 2, c);
-  display->fillCircle(x + 6, y + 3, 3, c);
-  display->fillCircle(x + 10, y + 5, 2, c);
-  display->fillRect(x + 3, y + 5, 8, 3, c);
+  canvas.fillCircle(x + 3, y + 5, 2, c);
+  canvas.fillCircle(x + 6, y + 3, 3, c);
+  canvas.fillCircle(x + 10, y + 5, 2, c);
+  canvas.fillRect(x + 3, y + 5, 8, 3, c);
 }
 
 // 13x13 icon from a WMO weather code
@@ -222,59 +229,59 @@ void drawIcon(int x, int y, int code, bool isDay) {
   uint16_t blue = rgb(0, 90, 255), white = rgb(255, 255, 255);
   if (code <= 2) {
     if (isDay) {
-      display->fillCircle(x + 6, y + 6, 3, yellow);
+      canvas.fillCircle(x + 6, y + 6, 3, yellow);
       const int8_t rays[8][2] = {{6, 0}, {6, 12}, {0, 6}, {12, 6}, {2, 2}, {10, 2}, {2, 10}, {10, 10}};
-      for (auto &r : rays) display->drawPixel(x + r[0], y + r[1], yellow);
+      for (auto &r : rays) canvas.drawPixel(x + r[0], y + r[1], yellow);
     } else {
-      display->fillCircle(x + 6, y + 6, 5, rgb(200, 200, 160));
-      display->fillCircle(x + 9, y + 4, 4, 0);
+      canvas.fillCircle(x + 6, y + 6, 5, rgb(200, 200, 160));
+      canvas.fillCircle(x + 9, y + 4, 4, 0);
     }
     if (code == 2) drawCloud(x, y + 5, grey);
   } else if (code == 3) {
     drawCloud(x, y + 2, grey);
   } else if (code == 45 || code == 48) {
-    for (int i = 0; i < 4; i++) display->drawFastHLine(x + (i % 2), y + 2 + i * 3, 11, grey);
+    for (int i = 0; i < 4; i++) canvas.drawFastHLine(x + (i % 2), y + 2 + i * 3, 11, grey);
   } else {
     drawCloud(x, y, grey);
     bool snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
     if (code >= 95) {
-      display->drawLine(x + 7, y + 8, x + 5, y + 10, yellow);
-      display->drawLine(x + 5, y + 10, x + 8, y + 10, yellow);
-      display->drawLine(x + 8, y + 10, x + 6, y + 12, yellow);
+      canvas.drawLine(x + 7, y + 8, x + 5, y + 10, yellow);
+      canvas.drawLine(x + 5, y + 10, x + 8, y + 10, yellow);
+      canvas.drawLine(x + 8, y + 10, x + 6, y + 12, yellow);
     } else {
       for (int i = 0; i < 3; i++) {
         int px = x + 3 + i * 3, py = y + 9 + (i % 2);
-        display->drawPixel(px, py, snow ? white : blue);
-        display->drawPixel(snow ? px + 1 : px, snow ? py + 2 : py + 1, snow ? white : blue);
+        canvas.drawPixel(px, py, snow ? white : blue);
+        canvas.drawPixel(snow ? px + 1 : px, snow ? py + 2 : py + 1, snow ? white : blue);
       }
     }
   }
 }
 
 void showMessage(const char *top, const char *bottom) {
-  display->clearScreen();
-  display->setTextSize(1);
-  display->setTextColor(rgb(0, 160, 255));
-  display->setCursor(2, 6);
-  display->print(top);
-  display->setCursor(2, 18);
-  display->print(bottom);
-  display->flipDMABuffer();
+  canvas.fillScreen(0);
+  canvas.setTextSize(1);
+  canvas.setTextColor(rgb(0, 160, 255));
+  canvas.setCursor(2, 6);
+  canvas.print(top);
+  canvas.setCursor(2, 18);
+  canvas.print(bottom);
+  present();
 }
 
 // Sunrise or sunset: an arrow up or down, then the time
 void drawSunTime(int x, int y, int minutes, bool rising, bool hour24) {
   uint16_t color = rising ? rgb(255, 180, 0) : rgb(255, 90, 0);
   for (int i = 0; i < 3; i++) {  // arrowhead
-    display->drawFastHLine(x + 2 - i, rising ? y + i : y + 6 - i, 1 + 2 * i, color);
+    canvas.drawFastHLine(x + 2 - i, rising ? y + i : y + 6 - i, 1 + 2 * i, color);
   }
-  display->drawFastVLine(x + 2, y, 7, color);
+  canvas.drawFastVLine(x + 2, y, 7, color);
   char buf[12];
   int hour = minutes / 60;
   snprintf(buf, sizeof buf, hour24 ? "%02d:%02d" : "%d:%02d", hour24 ? hour : (hour + 11) % 12 + 1, minutes % 60);
-  display->setTextColor(color);
-  display->setCursor(x + 7, y);
-  display->print(buf);
+  canvas.setTextColor(color);
+  canvas.setCursor(x + 7, y);
+  canvas.print(buf);
 }
 
 void drawClock(const tm &t, time_t now) {
@@ -284,7 +291,7 @@ void drawClock(const tm &t, time_t now) {
   xSemaphoreGive(stateLock);
   bool fresh = w.valid && millis() - w.fetchedAt < STALE_AFTER;
 
-  display->clearScreen();
+  canvas.fillScreen(0);
 
   // Time: 12x16 digits, centred, with a narrow blinking colon
   char hour[4], minute[4], buf[12];
@@ -296,21 +303,21 @@ void drawClock(const tm &t, time_t now) {
   int width = hourWidth + 4 + 22 + (ampm ? 13 : 0);  // at most 63 of 64 pixels
   int x = (64 - width) / 2;
   uint16_t timeColor = rgb(255, 255, 255);
-  display->setTextSize(2);
-  display->setTextColor(timeColor);
-  display->setCursor(x, 1);
-  display->print(hour);
+  canvas.setTextSize(2);
+  canvas.setTextColor(timeColor);
+  canvas.setCursor(x, 1);
+  canvas.print(hour);
   if (t.tm_sec % 2 == 0) {
-    display->fillRect(x + hourWidth, 4, 2, 2, timeColor);
-    display->fillRect(x + hourWidth, 10, 2, 2, timeColor);
+    canvas.fillRect(x + hourWidth, 4, 2, 2, timeColor);
+    canvas.fillRect(x + hourWidth, 10, 2, 2, timeColor);
   }
-  display->setCursor(x + hourWidth + 4, 1);
-  display->print(minute);
+  canvas.setCursor(x + hourWidth + 4, 1);
+  canvas.print(minute);
   if (ampm) {
-    display->setTextSize(1);
-    display->setTextColor(rgb(130, 130, 150));
-    display->setCursor(x + hourWidth + 4 + 24, 1);
-    display->print(t.tm_hour < 12 ? "AM" : "PM");
+    canvas.setTextSize(1);
+    canvas.setTextColor(rgb(130, 130, 150));
+    canvas.setCursor(x + hourWidth + 4 + 24, 1);
+    canvas.print(t.tm_hour < 12 ? "AM" : "PM");
   }
 
   // Weather text that is turned on; high and low share a screen
@@ -329,29 +336,29 @@ void drawClock(const tm &t, time_t now) {
   // Date, in the middle of the space if there is no weather text
   strftime(buf, sizeof buf, "%a ", &t);
   String date = String(buf) + String(t.tm_mday);
-  display->setTextSize(1);
-  display->setTextColor(rgb(0, 160, 255));
-  display->setCursor(left(date.length() * 6 - 1), count ? 17 : 21);
-  display->print(date);
+  canvas.setTextSize(1);
+  canvas.setTextColor(rgb(0, 160, 255));
+  canvas.setCursor(left(date.length() * 6 - 1), count ? 17 : 21);
+  canvas.print(date);
 
   const int y = 25;
   if (count && !fresh) {
-    display->setTextColor(rgb(130, 130, 150));
-    display->setCursor(left(11), y);
-    display->print("--");
+    canvas.setTextColor(rgb(130, 130, 150));
+    canvas.setCursor(left(11), y);
+    canvas.print("--");
   } else if (count) {
     switch (pages[(now / 5) % count]) {
       case TEMP: {
         uint16_t color = rgb(0, 255, 80);
         String temp(w.temp);
         int x = left(temp.length() * 6 + 9);
-        display->setTextColor(color);
-        display->setCursor(x, y);
-        display->print(temp);
+        canvas.setTextColor(color);
+        canvas.setCursor(x, y);
+        canvas.print(temp);
         x += temp.length() * 6;
-        display->drawRect(x, y, 3, 3, color);  // degree sign
-        display->setCursor(x + 4, y);
-        display->print(s.celsius ? "C" : "F");
+        canvas.drawRect(x, y, 3, 3, color);  // degree sign
+        canvas.setCursor(x + 4, y);
+        canvas.print(s.celsius ? "C" : "F");
         break;
       }
       case RANGE: {
@@ -360,12 +367,12 @@ void drawClock(const tm &t, time_t now) {
         int chars = high.length() + low.length();
         int gap = s.showHigh && s.showLow ? constrain(48 - 6 * chars, 0, 3) : 0;
         int x = left(chars * 6 + gap - 1);
-        display->setTextColor(rgb(255, 90, 0));
-        display->setCursor(x, y);
-        display->print(high);
-        display->setTextColor(rgb(0, 160, 255));
-        display->setCursor(x + high.length() * 6 + gap, y);
-        display->print(low);
+        canvas.setTextColor(rgb(255, 90, 0));
+        canvas.setCursor(x, y);
+        canvas.print(high);
+        canvas.setTextColor(rgb(0, 160, 255));
+        canvas.setCursor(x + high.length() * 6 + gap, y);
+        canvas.print(low);
         break;
       }
       case SUNRISE:
@@ -378,7 +385,7 @@ void drawClock(const tm &t, time_t now) {
       }
     }
   }
-  display->flipDMABuffer();
+  present();
 }
 
 void loadSettings() {
@@ -475,6 +482,10 @@ void startWebServer() {
     server.send_P(200, "text/html", indexHtml);
   });
   server.on("/timezones.json", HTTP_GET, [] { server.send_P(200, "application/json", timezonesJson); });
+  server.on("/api/screen", HTTP_GET, [] {  // 64x32 pixels, RGB565, little-endian
+    server.sendHeader("Cache-Control", "no-store");
+    server.send_P(200, "application/octet-stream", (const char *)canvas.getBuffer(), 64 * 32 * 2);
+  });
   server.on("/api/settings", HTTP_GET, sendSettings);
   server.on("/api/settings", HTTP_POST, handleSave);
   server.on("/api/update", HTTP_GET, sendUpdateStatus);
@@ -499,7 +510,7 @@ void setup() {
   prefs.begin("clock");
   loadSettings();
   display->setBrightness8(settings.brightness);
-  display->setTextWrap(false);
+  canvas.setTextWrap(false);
 
   char version[12] = "dev build";
   if (FW_VERSION > 0) snprintf(version, sizeof version, "v%d", FW_VERSION);
