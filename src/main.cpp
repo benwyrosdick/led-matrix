@@ -23,8 +23,9 @@ const uint32_t STALE_AFTER = 60 * 60 * 1000;       // hide weather older than th
 
 // Labels on 30-pin DevKits: GPIO 17 = TX2, GPIO 16 = RX2
 HUB75_I2S_CFG::i2s_pins pins = {
-  25, 26, 27,         // R1, G1, B1
-  14, 12, 13,         // R2, G2, B2
+  // Green and blue are swapped from the wiring table: this panel shows them reversed
+  25, 27, 26,         // R1, G1, B1
+  14, 13, 12,         // R2, G2, B2
   23, 19, 5, 17, -1,  // A, B, C, D, E (E unused on 64x32)
   4, 15, 16           // LAT, OE, CLK
 };
@@ -329,8 +330,9 @@ void drawClock(const tm &t, time_t now) {
   if (s.showSunrise && w.sunrise >= 0) pages[count++] = SUNRISE;
   if (s.showSunset && w.sunset >= 0) pages[count++] = SUNSET;
 
-  // Right of the icon, or centred when the icon is off
-  auto left = [&](int width) { return s.showIcon ? 16 : (64 - width) / 2; };
+  // Centres each line in the space right of the icon, or across the panel without it
+  const int start = s.showIcon ? 16 : 0;
+  auto left = [&](int width) { return start + (64 - start - width) / 2; };
   if (s.showIcon && fresh) drawIcon(1, 18, w.code, w.isDay);
 
   // Date, in the middle of the space if there is no weather text

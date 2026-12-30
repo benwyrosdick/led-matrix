@@ -80,6 +80,7 @@ To add a setting, add it to `src/settings.h` and add a control with a matching `
 ## Troubleshooting
 
 - **Flicker around text or edges:** the panel may need the other clock edge. Change `cfg.clkphase` in `src/main.cpp`.
+- **Green and blue swapped:** panels differ in their color order. The code is set up for one that reverses green and blue when wired as in the table. If yours doesn't, swap the G and B numbers in `pins` in `src/main.cpp`.
 - **Colors or rows in the wrong place:** check the wiring with `extras/panel_test.cpp`. Swap it in for `src/main.cpp` temporarily.
 - **The board won't start or flash:** disconnect G2 (GPIO 12) and try again. The panel can hold that pin at the wrong level during startup.
 - **Permission denied on the USB port (Linux):** add yourself to the group that owns it, usually `dialout` or `uucp`, then log out and back in.

@@ -3,8 +3,9 @@
 
 // Labels on 30-pin DevKits: GPIO 17 = TX2, GPIO 16 = RX2
 HUB75_I2S_CFG::i2s_pins pins = {
-  25, 26, 27,         // R1, G1, B1
-  14, 12, 13,         // R2, G2, B2
+  // Green and blue are swapped from the wiring table: this panel shows them reversed
+  25, 27, 26,         // R1, G1, B1
+  14, 13, 12,         // R2, G2, B2
   23, 19, 5, 17, -1,  // A, B, C, D, E (E unused on 64x32)
   4, 15, 16           // LAT, OE, CLK
 };
