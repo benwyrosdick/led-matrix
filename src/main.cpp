@@ -296,6 +296,11 @@ void setup() {
   display->setBrightness8(BRIGHTNESS);
   display->setTextWrap(false);
 
+  char version[12] = "dev build";
+  if (FW_VERSION > 0) snprintf(version, sizeof version, "v%d", FW_VERSION);
+  showMessage("Clock", version);
+  delay(2500);
+
   prefs.begin("clock");
   int trying = prefs.getInt("trying", 0);
   if (trying && trying != FW_VERSION) {  // it was undone: don't install it again
