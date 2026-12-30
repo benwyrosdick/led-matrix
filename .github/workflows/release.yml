@@ -3,7 +3,7 @@ name: Release firmware
 on:
   push:
     branches: [main]
-    paths: ["src/**", "platformio.ini", "fw_version.py", ".github/workflows/release.yml"]
+    paths: ["src/**", "web/**", "platformio.ini", "fw_version.py", ".github/workflows/release.yml"]
 
 permissions:
   contents: write
