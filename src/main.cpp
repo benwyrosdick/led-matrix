@@ -33,6 +33,7 @@ struct Weather {
   bool valid = false;
   int temp = 0, high = 0, low = 0, code = 0;
   bool isDay = true;
+  int sunrise = -1, sunset = -1;  // minutes after midnight, -1 if unknown
   uint32_t fetchedAt = 0;
 };
 
@@ -46,6 +47,12 @@ SemaphoreHandle_t stateLock;
 Preferences prefs;
 WebServer server(80);
 bool redraw = false;
+// Reported to the settings page; set by networkTask
+enum UpdateState { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_INSTALLING, UPDATE_SKIPPED, UPDATE_FAILED };
+const char *const UPDATE_STATES[] = {"idle", "checking", "current", "installing", "skipped", "failed"};
+volatile UpdateState updateState = UPDATE_IDLE;
+volatile int updateLatest = 0;
+volatile bool updateRequested = false;  // the page's button was pressed
 volatile int updatePercent = -1;  // -1 when no update is downloading
 
 uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return display->color565(r, g, b); }
@@ -53,13 +60,20 @@ uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return display->color565(r, g, b
 extern const char indexHtml[] asm("_binary_web_index_html_start");
 extern const char timezonesJson[] asm("_binary_web_timezones_json_start");
 
+// "2026-12-29T06:50" -> 410
+int minutesOfDay(const char *iso) {
+  int hour, minute;
+  if (!iso || sscanf(iso, "%*d-%*d-%*dT%d:%d", &hour, &minute) != 2) return -1;
+  return hour * 60 + minute;
+}
+
 bool fetchWeather() {
   xSemaphoreTake(stateLock, portMAX_DELAY);
   uint32_t request = weatherRequest;
   String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(settings.lat, 4) +
                "&longitude=" + String(settings.lon, 4) +
                "&current=temperature_2m,weather_code,is_day"
-               "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+               "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=1"
                "&temperature_unit=" + (settings.celsius ? "celsius" : "fahrenheit");
   xSemaphoreGive(stateLock);
 
@@ -88,6 +102,8 @@ bool fetchWeather() {
   w.isDay = doc["current"]["is_day"].as<int>() == 1;
   w.high = lroundf(doc["daily"]["temperature_2m_max"][0].as<float>());
   w.low = lroundf(doc["daily"]["temperature_2m_min"][0].as<float>());
+  w.sunrise = minutesOfDay(doc["daily"]["sunrise"][0]);
+  w.sunset = minutesOfDay(doc["daily"]["sunset"][0]);
   w.fetchedAt = millis();
   xSemaphoreTake(stateLock, portMAX_DELAY);
   if (request == weatherRequest) weather = w;  // else settings changed meanwhile
@@ -129,6 +145,7 @@ void installVersion(int version) {
   WiFiClientSecure client;
   client.useBuiltinCACertBundle();
   updatePercent = 0;
+  updateState = UPDATE_INSTALLING;
   httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   httpUpdate.rebootOnUpdate(false);
   httpUpdate.onProgress([](int done, int total) {
@@ -143,19 +160,27 @@ void installVersion(int version) {
   }
   Serial.printf("update: failed: %s\n", httpUpdate.getLastErrorString().c_str());
   updatePercent = -1;
+  updateState = UPDATE_FAILED;
 }
 
 // Returns true if GitHub could be reached
 bool checkForUpdate() {
+  updateState = UPDATE_CHECKING;
   int latest = latestVersion();
-  if (latest < 0) return false;
+  if (latest < 0) {
+    updateState = UPDATE_FAILED;
+    return false;
+  }
+  updateLatest = latest;
   Serial.printf("update: running v%d, latest v%d\n", FW_VERSION, latest);
   if (updatePending()) {
     esp_ota_mark_app_valid_cancel_rollback();
     prefs.remove("trying");
     Serial.println("update: new version works, keeping it");
   }
-  if (latest > FW_VERSION && latest != prefs.getInt("bad", 0)) installVersion(latest);
+  if (latest <= FW_VERSION) updateState = UPDATE_CURRENT;
+  else if (latest == prefs.getInt("bad", 0)) updateState = UPDATE_SKIPPED;
+  else installVersion(latest);
   return true;
 }
 
@@ -171,7 +196,8 @@ void networkTask(void *) {
       lastRequest = request;
       nextWeather = now + (fetchWeather() ? WEATHER_INTERVAL : RETRY_INTERVAL);
     }
-    if (FW_VERSION > 0 && online && (int32_t)(now - nextUpdate) >= 0) {
+    if (FW_VERSION > 0 && online && (updateRequested || (int32_t)(now - nextUpdate) >= 0)) {
+      updateRequested = false;
       bool ok = checkForUpdate();
       nextUpdate = now + (ok || !updatePending() ? UPDATE_INTERVAL : RETRY_INTERVAL);
     }
@@ -236,7 +262,22 @@ void showMessage(const char *top, const char *bottom) {
   display->flipDMABuffer();
 }
 
-void drawClock(const tm &t) {
+// Sunrise or sunset: an arrow up or down, then the time
+void drawSunTime(int x, int y, int minutes, bool rising, bool hour24) {
+  uint16_t color = rising ? rgb(255, 180, 0) : rgb(255, 90, 0);
+  for (int i = 0; i < 3; i++) {  // arrowhead
+    display->drawFastHLine(x + 2 - i, rising ? y + i : y + 6 - i, 1 + 2 * i, color);
+  }
+  display->drawFastVLine(x + 2, y, 7, color);
+  char buf[12];
+  int hour = minutes / 60;
+  snprintf(buf, sizeof buf, hour24 ? "%02d:%02d" : "%d:%02d", hour24 ? hour : (hour + 11) % 12 + 1, minutes % 60);
+  display->setTextColor(color);
+  display->setCursor(x + 7, y);
+  display->print(buf);
+}
+
+void drawClock(const tm &t, time_t now) {
   xSemaphoreTake(stateLock, portMAX_DELAY);
   Weather w = weather;
   Settings s = settings;
@@ -272,36 +313,69 @@ void drawClock(const tm &t) {
     display->print(t.tm_hour < 12 ? "AM" : "PM");
   }
 
-  // Date
+  // Weather text that is turned on; high and low share a screen
+  enum Page { TEMP, RANGE, SUNRISE, SUNSET };
+  Page pages[4];
+  int count = 0;
+  if (s.showTemp) pages[count++] = TEMP;
+  if (s.showHigh || s.showLow) pages[count++] = RANGE;
+  if (s.showSunrise && w.sunrise >= 0) pages[count++] = SUNRISE;
+  if (s.showSunset && w.sunset >= 0) pages[count++] = SUNSET;
+
+  // Right of the icon, or centred when the icon is off
+  auto left = [&](int width) { return s.showIcon ? 16 : (64 - width) / 2; };
+  if (s.showIcon && fresh) drawIcon(1, 18, w.code, w.isDay);
+
+  // Date, in the middle of the space if there is no weather text
+  strftime(buf, sizeof buf, "%a ", &t);
+  String date = String(buf) + String(t.tm_mday);
   display->setTextSize(1);
   display->setTextColor(rgb(0, 160, 255));
-  strftime(buf, sizeof buf, "%a ", &t);
-  display->setCursor(16, 17);
-  display->print(buf);
-  display->print(t.tm_mday);
+  display->setCursor(left(date.length() * 6 - 1), count ? 17 : 21);
+  display->print(date);
 
-  // Weather: current temperature, alternating with high/low every 5 s
-  display->setCursor(16, 25);
-  if (!fresh) {
+  const int y = 25;
+  if (count && !fresh) {
     display->setTextColor(rgb(130, 130, 150));
+    display->setCursor(left(11), y);
     display->print("--");
-  } else {
-    drawIcon(1, 18, w.code, w.isDay);
-    if ((t.tm_sec / 5) % 2 == 0) {
-      display->setTextColor(rgb(0, 255, 80));
-      display->print(w.temp);
-      int cx = display->getCursorX();
-      display->drawRect(cx, 25, 3, 3, rgb(0, 255, 80));
-      display->setCursor(cx + 4, 25);
-      display->print(s.celsius ? "C" : "F");
-    } else {
-      display->setTextColor(rgb(255, 90, 0));
-      String high = "H" + String(w.high), low = "L" + String(w.low);
-      int gap = constrain(48 - 6 * (int)(high.length() + low.length()), 0, 3);
-      display->print(high);
-      display->setCursor(display->getCursorX() + gap, 25);
-      display->setTextColor(rgb(0, 160, 255));
-      display->print(low);
+  } else if (count) {
+    switch (pages[(now / 5) % count]) {
+      case TEMP: {
+        uint16_t color = rgb(0, 255, 80);
+        String temp(w.temp);
+        int x = left(temp.length() * 6 + 9);
+        display->setTextColor(color);
+        display->setCursor(x, y);
+        display->print(temp);
+        x += temp.length() * 6;
+        display->drawRect(x, y, 3, 3, color);  // degree sign
+        display->setCursor(x + 4, y);
+        display->print(s.celsius ? "C" : "F");
+        break;
+      }
+      case RANGE: {
+        String high = s.showHigh ? "H" + String(w.high) : String("");
+        String low = s.showLow ? "L" + String(w.low) : String("");
+        int chars = high.length() + low.length();
+        int gap = s.showHigh && s.showLow ? constrain(48 - 6 * chars, 0, 3) : 0;
+        int x = left(chars * 6 + gap - 1);
+        display->setTextColor(rgb(255, 90, 0));
+        display->setCursor(x, y);
+        display->print(high);
+        display->setTextColor(rgb(0, 160, 255));
+        display->setCursor(x + high.length() * 6 + gap, y);
+        display->print(low);
+        break;
+      }
+      case SUNRISE:
+      case SUNSET: {
+        bool rising = pages[(now / 5) % count] == SUNRISE;
+        int minutes = rising ? w.sunrise : w.sunset;
+        int digits = s.hour24 || (minutes / 60 + 11) % 12 + 1 >= 10 ? 5 : 4;
+        drawSunTime(left(7 + digits * 6 - 1), y, minutes, rising, s.hour24);
+        break;
+      }
     }
   }
   display->flipDMABuffer();
@@ -326,12 +400,36 @@ void sendSettings() {
   server.send(200, "application/json", out);
 }
 
-void handleSave() {
-  // Browsers only let the clock's own page send JSON here, not other websites
-  if (!server.header("Content-Type").startsWith("application/json")) {
-    server.send(415, "text/plain", "expected JSON");
-    return;
+// Browsers only let the clock's own page send JSON here, not other websites
+bool requireJson() {
+  if (server.header("Content-Type").startsWith("application/json")) return true;
+  server.send(415, "text/plain", "expected JSON");
+  return false;
+}
+
+void sendUpdateStatus() {
+  JsonDocument doc;
+  doc["version"] = FW_VERSION;
+  doc["state"] = UPDATE_STATES[updateState];
+  doc["latest"] = (int)updateLatest;
+  doc["percent"] = max(0, (int)updatePercent);
+  String out;
+  serializeJson(doc, out);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", out);
+}
+
+void handleUpdateRequest() {
+  if (!requireJson()) return;
+  if (FW_VERSION > 0 && updateState != UPDATE_CHECKING && updateState != UPDATE_INSTALLING) {
+    updateState = UPDATE_CHECKING;
+    updateRequested = true;
   }
+  sendUpdateStatus();
+}
+
+void handleSave() {
+  if (!requireJson()) return;
   JsonDocument doc;
   if (deserializeJson(doc, server.arg("plain")) || !doc.is<JsonObject>()) {
     server.send(400, "text/plain", "invalid JSON");
@@ -379,6 +477,8 @@ void startWebServer() {
   server.on("/timezones.json", HTTP_GET, [] { server.send_P(200, "application/json", timezonesJson); });
   server.on("/api/settings", HTTP_GET, sendSettings);
   server.on("/api/settings", HTTP_POST, handleSave);
+  server.on("/api/update", HTTP_GET, sendUpdateStatus);
+  server.on("/api/update", HTTP_POST, handleUpdateRequest);
   server.begin();
   Serial.printf("settings: http://led-clock.local or http://%s\n", WiFi.localIP().toString().c_str());
 }
@@ -442,6 +542,7 @@ void setup() {
 }
 
 void loop() {
+  server.handleClient();  // also during an update, so the page can show progress
   if (updatePercent >= 0) {
     static int shown = -1;
     int pct = updatePercent;
@@ -454,7 +555,6 @@ void loop() {
     delay(50);
     return;
   }
-  server.handleClient();
   static time_t last = 0;
   time_t now = time(nullptr);
   if (now > 1700000000 && (now != last || redraw)) {  // the time is known, and something changed
@@ -463,7 +563,7 @@ void loop() {
     last = now;
     tm t;
     localtime_r(&now, &t);
-    drawClock(t);
+    drawClock(t, now);
   }
   delay(20);
 }

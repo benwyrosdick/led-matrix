@@ -21,6 +21,7 @@
   input[type=search] { flex:1; min-width:0; }
   input[type=search], select, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px 12px; min-height:44px; }
   button { cursor:pointer; }
+  button:disabled { opacity:.55; cursor:default; }
   form button { background:var(--accent); border-color:var(--accent); color:var(--on); }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   input[type=checkbox] { width:24px; height:24px; accent-color:var(--accent); }
@@ -60,11 +61,24 @@
       <h2>Weather</h2>
       <div class="row"><label for="celsius">Temperature unit</label>
         <select id="celsius" data-key="celsius"><option value="false">°F</option><option value="true">°C</option></select></div>
+      <div class="row"><label for="showIcon">Weather icon</label><input type="checkbox" id="showIcon" data-key="showIcon"></div>
+      <div class="row"><label for="showTemp">Current temperature</label><input type="checkbox" id="showTemp" data-key="showTemp"></div>
+      <div class="row"><label for="showHigh">High</label><input type="checkbox" id="showHigh" data-key="showHigh"></div>
+      <div class="row"><label for="showLow">Low</label><input type="checkbox" id="showLow" data-key="showLow"></div>
+      <div class="row"><label for="showSunrise">Sunrise</label><input type="checkbox" id="showSunrise" data-key="showSunrise"></div>
+      <div class="row"><label for="showSunset">Sunset</label><input type="checkbox" id="showSunset" data-key="showSunset"></div>
+      <p class="dim">The clock takes turns showing the temperatures and sun times you turn on.</p>
     </section>
 
     <section>
       <h2>Display</h2>
       <div class="row"><label for="brightness">Brightness</label><input type="range" id="brightness" data-key="brightness" min="5" max="255"></div>
+    </section>
+
+    <section>
+      <h2>Software</h2>
+      <div class="row"><span id="version"></span><button type="button" id="check">Check for updates</button></div>
+      <p class="dim" id="update" aria-live="polite">Updates also install by themselves, usually within 15 minutes.</p>
     </section>
   </div>
 </main>
@@ -88,7 +102,12 @@ function show(data) {
   current = data;
   const s = data.settings;
   $('place').textContent = s.place;
-  $('about').textContent = data.version ? 'Version ' + data.version : 'Development build';
+  $('about').hidden = true;
+  $('version').textContent = data.version ? 'Version ' + data.version : 'Development build';
+  if (!data.version) {
+    $('check').hidden = true;
+    $('update').textContent = "Development builds don't update themselves.";
+  }
   for (const c of controls) {
     if (c.type === 'checkbox') c.checked = s[c.dataset.key];
     else c.value = String(s[c.dataset.key]);
@@ -161,6 +180,51 @@ $('search').addEventListener('submit', async event => {
   } catch {
     results.textContent = "Search didn't work. Check that this device is online and try again.";
   }
+});
+
+$('check').addEventListener('click', async () => {
+  const tell = text => $('update').textContent = text;
+  const status = options => fetch('/api/update', { ...options, signal: AbortSignal.timeout(5000) }).then(r => {
+    if (!r.ok) throw new Error();
+    return r.json();
+  });
+  const messages = {
+    current: () => 'You have the latest version.',
+    failed: () => "The update didn't work. Try again in a few minutes.",
+    skipped: s => `Version ${s.latest} was tried but didn't work, so the clock is waiting for a newer one.`,
+  };
+  $('check').disabled = true;
+  tell('Checking…');
+  try {
+    const before = (await status({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).version;
+    let installing = false;
+    let deadline = Date.now() + 60000;
+    while (true) {
+      if (Date.now() > deadline) throw new Error();
+      await new Promise(r => setTimeout(r, 1000));
+      let s;
+      try { s = await status(); } catch { // expected while the clock restarts
+        if (installing) tell('Restarting…');
+        continue;
+      }
+      if (s.version !== before) {
+        tell(`Updated to version ${s.version}.`);
+        show(await request());
+        break;
+      }
+      if (s.state === 'installing') {
+        if (!installing) deadline = Date.now() + 240000;
+        installing = true;
+        tell(`Installing version ${s.latest}: ${s.percent}%`);
+      } else if (messages[s.state]) {
+        tell(messages[s.state](s));
+        break;
+      }
+    }
+  } catch {
+    tell("The clock isn't responding. Reload the page to see which version it has.");
+  }
+  $('check').disabled = false;
 });
 
 request().then(show).catch(() => $('about').textContent = "The clock isn't responding. Reload to try again.");

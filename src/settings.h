@@ -11,6 +11,13 @@ struct Settings {
   bool hour24 = false;
   bool ampm = true;
   bool celsius = false;
+  // What the weather area shows; the text ones take turns
+  bool showIcon = true;
+  bool showTemp = true;
+  bool showHigh = true;
+  bool showLow = true;
+  bool showSunrise = true;
+  bool showSunset = true;
   int brightness = 40;  // 0-255
 
   void toJson(JsonObject o) const {
@@ -21,6 +28,12 @@ struct Settings {
     o["hour24"] = hour24;
     o["ampm"] = ampm;
     o["celsius"] = celsius;
+    o["showIcon"] = showIcon;
+    o["showTemp"] = showTemp;
+    o["showHigh"] = showHigh;
+    o["showLow"] = showLow;
+    o["showSunrise"] = showSunrise;
+    o["showSunset"] = showSunset;
     o["brightness"] = brightness;
   }
 
@@ -34,6 +47,12 @@ struct Settings {
     if (o["hour24"].is<bool>()) hour24 = o["hour24"];
     if (o["ampm"].is<bool>()) ampm = o["ampm"];
     if (o["celsius"].is<bool>()) celsius = o["celsius"];
+    if (o["showIcon"].is<bool>()) showIcon = o["showIcon"];
+    if (o["showTemp"].is<bool>()) showTemp = o["showTemp"];
+    if (o["showHigh"].is<bool>()) showHigh = o["showHigh"];
+    if (o["showLow"].is<bool>()) showLow = o["showLow"];
+    if (o["showSunrise"].is<bool>()) showSunrise = o["showSunrise"];
+    if (o["showSunset"].is<bool>()) showSunset = o["showSunset"];
     if (o["brightness"].is<int>()) brightness = o["brightness"];
     if (place.isEmpty() || place.length() > 120) return "invalid place";
     if (tz.length() < 4 || tz.length() > 60) return "invalid time zone";
