@@ -557,7 +557,31 @@ void drawFootball(const Game &g) {
   drawField(g, playing);
 }
 
-// During a basketball game: each team's score, fouls and bonus, and the time left
+int clockWidth(const char *text) {
+  int width = 0;
+  for (; *text; text++) width += *text == ':' || *text == '.' ? 2 : 6;
+  return width ? width - 1 : 0;
+}
+
+// Full-size text with a narrow colon and point
+void drawGameClock(int x, int y, const char *text, uint16_t color) {
+  canvas.setTextSize(1);
+  canvas.setTextColor(color);
+  for (; *text; text++) {
+    if (*text == ':' || *text == '.') {
+      if (*text == ':') canvas.drawPixel(x, y + 2, color);
+      canvas.drawPixel(x, y + (*text == ':' ? 4 : 6), color);
+      x += 2;
+    } else {
+      canvas.setCursor(x, y);
+      canvas.print(String(*text));
+      x += 6;
+    }
+  }
+}
+
+// During a basketball game: a team on each side with its score, name, bonus and
+// fouls from top to bottom, and the clock, period and channel between them
 void drawBasketball(const Game &g) {
   uint16_t white = rgb(255, 255, 255), yellow = rgb(255, 220, 0), grey = rgb(170, 170, 180);
   bool fouls = g.foulPeriod && g.foulPeriod == foulPeriod(g) && millis() - g.foulsAt < FOULS_STALE_AFTER;
@@ -565,34 +589,43 @@ void drawBasketball(const Game &g) {
   canvas.setTextSize(1);
   for (int i = 0; i < 2; i++) {
     const Team &team = i ? g.home : g.away;
-    const int y = i ? 17 : 1;
-    canvas.setTextColor(textColor(team));
-    canvas.setCursor(0, y);
-    canvas.print(team.abbr);
+    auto left = [&](int width) { return i ? std::min(52 - width / 2, 64 - width) : std::max(11 - width / 2, 0); };
     snprintf(buf, sizeof buf, "%d", team.score);
-    int scoreX = 46 - 6 * (int)strlen(buf), nameWidth = strlen(team.abbr) * 6;
+    int width = 6 * (int)strlen(buf) - 1;
     canvas.setTextColor(yellow);
-    canvas.setCursor(scoreX, y);
+    canvas.setCursor(width < 17 ? left(width) : i ? 47 : 0, 1);  // 3 digits need the edge, to clear the clock
     canvas.print(buf);
+
     snprintf(buf, sizeof buf, "%d", team.rank);
-    if (team.rank && nameWidth + tinyWidth(buf) < scoreX) drawTiny(nameWidth, y + 2, buf, grey);
+    int nameWidth = 6 * (int)strlen(team.abbr) - 1, rankWidth = team.rank ? tinyWidth(buf) + 1 : 0;
+    if (nameWidth + rankWidth > 25) rankWidth = 0;  // no room
+    int x = left(nameWidth + rankWidth);
+    if (rankWidth) drawTiny(x, 12, buf, grey);
+    canvas.setTextColor(textColor(team));
+    canvas.setCursor(x + rankWidth, 10);
+    canvas.print(team.abbr);
+
     if (!fouls) continue;
+    auto outer = [&](int width) { return i ? std::min(left(width) + 1, 64 - width) : std::max(left(width) - 1, 0); };  // leaves room for the channel
     snprintf(buf, sizeof buf, "%d FLS", i ? g.homeFouls : g.awayFouls);
-    drawLabel(0, y + 9, buf, white);
+    drawLabel(outer(tinyWidth(buf)), 26, buf, white);
     const char *bonus = bonusText(g, i ? g.awayFouls : g.homeFouls);
-    drawLabel(45 - tinyWidth(bonus), y + 9, bonus, rgb(255, 90, 0));
+    drawLabel(outer(tinyWidth(bonus)), 19, bonus, rgb(255, 90, 0));
   }
 
-  // Period and clock, or why there is no clock
-  auto label = [&](int y, const char *text, uint16_t color) { drawLabel(55 - tinyWidth(text) / 2, y, text, color); };
-  if (strstr(g.status, "HALFTIME")) return label(13, "HALF", yellow);
-  periodLabel(g, buf, sizeof buf);
-  canvas.setTextColor(white);
-  canvas.setCursor(55 - (6 * (int)strlen(buf) - 1) / 2, 8);
-  canvas.print(buf);
-  if (strstr(g.status, "DELAY")) label(18, "DLAY", yellow);
-  else if (strstr(g.status, "END_PERIOD")) label(18, "END", yellow);
-  else if (g.clock[0] && strcmp(g.clock, "0:00") != 0) label(18, g.clock, white);
+  // The clock, or why it isn't running
+  bool half = strstr(g.status, "HALFTIME");
+  const char *stopped = half ? "HALF" : strstr(g.status, "DELAY") ? "DLAY" : strstr(g.status, "END_PERIOD") ? "END" : nullptr;
+  const char *clock = stopped ? stopped : strcmp(g.clock, "0:00") == 0 ? "" : g.clock;
+  drawGameClock(32 - clockWidth(clock) / 2, 1, clock, stopped ? yellow : white);
+  if (!half) {
+    periodLabel(g, buf, sizeof buf);
+    drawLabel(32 - tinyWidth(buf) / 2, 11, buf, white);
+  }
+  // Five letters only just fit, and not beside BONUS+, so then they go a row lower
+  int letters = strlen(g.network);
+  bool wideBonus = fouls && (strlen(bonusText(g, g.awayFouls)) > 5 || strlen(bonusText(g, g.homeFouls)) > 5);
+  if (letters <= 5) drawLabel(32 - tinyWidth(g.network) / 2, letters == 5 && wideBonus ? 26 : 19, g.network, rgb(0, 160, 255));
 }
 
 void drawGame(const Game &g, bool hour24) {

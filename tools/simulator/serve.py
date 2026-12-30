@@ -48,7 +48,7 @@ def d2(score): return team(999999, "GVSU", "0065a4", score, record="7-3")
 def ill(score): return team(356, "ILL", "ff5f05", score, 1, "12-0")
 
 
-FOULS = {"hoops": (8, 11), "hoopsend": (6, 7), "hoopsot": (9, 10), "women": (3, 5)}  # away and home, this period
+FOULS = {"hoops": (8, 11), "hoopsend": (6, 7), "hoopsot": (9, 10), "hoopshalf": (6, 8), "hoopsdelay": (2, 1), "women": (3, 5)}  # away and home, this period
 
 EXAMPLES = {
     "upcoming": example("Football: upcoming", "cfb", "pre", "SCHEDULED", 0, "0:00", lou(0), aub(0)),
@@ -66,9 +66,11 @@ EXAMPLES = {
     "ppd": example("Football: postponed", "cfb", "post", "POSTPONED", 0, "0:00", lou(0), aub(0)),
     "hoops": example("Basketball: live", "mbb", "in", "IN_PROGRESS", 2, "12:07", ala(58), ill(61), network="FS1"),
     "hoopshalf": example("Basketball: halftime", "mbb", "in", "HALFTIME", 1, "0:00", ala(31), ill(28), network="FS1"),
-    "hoopsot": example("Basketball: overtime", "mbb", "in", "IN_PROGRESS", 3, "3:31", ala(99), ill(101), network="FS1"),
-    "hoopsend": example("Basketball: last minute", "mbb", "in", "IN_PROGRESS", 2, "45.2", ala(99), ill(101), network="FS1"),
+    "hoopsot": example("Basketball: overtime", "mbb", "in", "IN_PROGRESS", 3, "3:31", ala(99), ill(101), network="ESPN2"),
+    "hoopsend": example("Basketball: last minute", "mbb", "in", "IN_PROGRESS", 2, "45.2", ala(99), ill(101), network="ESPN+"),
     "hoopsfinal": example("Basketball: overtime final", "mbb", "post", "FINAL", 3, "0:00", ala(104), ill(102), network="FS1"),
+    "hoopsend1": example("Basketball: end of quarter", "wbb", "in", "END_PERIOD", 1, "0:00", ala(18), aub(20), network="SEC Network"),
+    "hoopsdelay": example("Basketball: delayed", "mbb", "in", "DELAYED", 2, "14:20", ala(100), ill(101), network="FS1"),
     "women": example("Women's basketball: live", "wbb", "in", "IN_PROGRESS", 3, "5:20", ala(48), aub(51), network="SEC Network"),
 }
 
