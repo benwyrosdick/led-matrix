@@ -75,6 +75,23 @@ EXAMPLES = {
 }
 
 
+# name -> (label, score before, score after). Each update plays the animation again.
+SCORING = {
+    "td": ("Football: touchdown", 14, 20), "pat": ("Football: extra point", 20, 21),
+    "fg": ("Football: field goal", 21, 24), "tdpat": ("Football: touchdown and extra point", 14, 21),
+    "td2": ("Football: touchdown and two points", 14, 22),
+}
+
+
+def scoring(name, after):
+    label, *scores = SCORING[name]
+    return example(label, "cfb", "in", "IN_PROGRESS", 3, "6:41", lou(17), aub(scores[after]),
+                   {"possession": "97", "down": 1, "distance": 10, "yardLine": 75, "shortDownDistanceText": "1st & 10"})
+
+
+IDS = {name: i + 1 for i, name in enumerate([*EXAMPLES, *SCORING])}
+
+
 def build():
     libs = ROOT / ".pio" / "libdeps" / "clock"
     gfx = next(iter(libs.glob("**/Adafruit_GFX.cpp")), None)
@@ -135,6 +152,16 @@ class Simulator:
             path.write_text(json.dumps(data))
         self.run(f"weather {path}")
 
+    def write_examples(self, now, chosen):
+        start = datetime.fromtimestamp(now // 3600 * 3600 + 7200, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        files = []
+        for league, number in LEAGUES.items():
+            events = [{"id": str(IDS[name]), "date": start, **event} for name, (_, l, event) in chosen.items() if l == league]
+            path = WORK / f"example-{league}.json"
+            path.write_text(json.dumps({"events": events}, separators=(",", ":")))
+            files.append(f"{number} 0 {path}")
+        return files
+
     def load_games(self):
         now, files = self.now(), []
         if self.games == "real":
@@ -143,15 +170,12 @@ class Simulator:
                 path = WORK / f"scores-{league}-{group}.json"
                 path.write_bytes(urlopen(url, timeout=20).read())
                 files.append(f"{league} {group} {path}")
+        elif self.games in SCORING:
+            self.run(f"scores {now} 1")  # forget the last time
+            self.run(f"scores {now} 1 " + " ".join(self.write_examples(now, {self.games: scoring(self.games, 0)})))
+            files = self.write_examples(now, {self.games: scoring(self.games, 1)})
         else:
-            chosen = EXAMPLES.values() if self.games == "all" else [EXAMPLES[self.games]]
-            start = datetime.fromtimestamp(now // 3600 * 3600 + 7200, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-            for league, number in LEAGUES.items():
-                events = [{"id": str(100 * number + i + 1), "date": start, **event}
-                          for i, (_, l, event) in enumerate(chosen) if l == league]
-                path = WORK / f"example-{league}.json"
-                path.write_text(json.dumps({"events": events}, separators=(",", ":")))
-                files.append(f"{number} 0 {path}")
+            files = self.write_examples(now, {k: e for k, e in EXAMPLES.items() if self.games in (k, "all")})
         ok, count = self.run(f"scores {now} {int(self.games != 'real')} " + " ".join(files))
         if not ok:
             raise ValueError("the scoreboard couldn't be read")
@@ -160,18 +184,16 @@ class Simulator:
 
     def load_fouls(self):
         if self.games != "real":
-            names = [k for league in LEAGUES for k, e in EXAMPLES.items() if e[1] == league and self.games in (k, "all")]
-            position = {league: 0 for league in LEAGUES}
-            for name in names:
-                _, league, event = EXAMPLES[name]
-                position[league] += 1
-                if name in FOULS:
-                    sides = {c["homeAway"]: c["id"] for c in event["competitions"][0]["competitors"]}
-                    play = {"period": {"number": event["status"]["period"]}, "type": {"text": "PersonalFoul"}}
-                    plays = [{**play, "team": {"id": sides[side]}} for side, n in zip(("away", "home"), FOULS[name]) for _ in range(n)]
-                    path = WORK / "example-fouls.json"
-                    path.write_text(json.dumps({"plays": plays}, separators=(",", ":")))
-                    self.run(f"fouls {100 * LEAGUES[league] + position[league]} {path}")
+            for name, fouls in FOULS.items():
+                if self.games not in (name, "all"):
+                    continue
+                event = EXAMPLES[name][2]
+                sides = {c["homeAway"]: c["id"] for c in event["competitions"][0]["competitors"]}
+                play = {"period": {"number": event["status"]["period"]}, "type": {"text": "PersonalFoul"}}
+                plays = [{**play, "team": {"id": sides[side]}} for side, n in zip(("away", "home"), fouls) for _ in range(n)]
+                path = WORK / "example-fouls.json"
+                path.write_text(json.dumps({"plays": plays}, separators=(",", ":")))
+                self.run(f"fouls {IDS[name]} {path}")
             return
         for _ in range(4):  # FOULS_PER_UPDATE in src/face.h
             ok, answer = self.run("foulsurl")
@@ -213,11 +235,11 @@ class Simulator:
 
     def state(self):
         return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0, "note": self.note,
-                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in EXAMPLES.items()],
+                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING).items()],
                 "weatherOptions": [["real", "Real weather"]] + [[k, v[0]] for k, v in WEATHER.items()]}
 
     def change(self, changes):
-        if changes.get("games") in ("real", "all", *EXAMPLES):
+        if changes.get("games") in ("real", "all", *IDS):
             self.games = changes["games"]
         if changes.get("weather") in ("real", *WEATHER):
             self.weather = changes["weather"]
@@ -251,6 +273,7 @@ class Handler(BaseHTTPRequestHandler):
             page = (ROOT / "web" / "index.html").read_text()
             marker = '<div id="settings" hidden>'
             page = page.replace(marker, (HERE / "panel.html").read_text() + marker, 1)
+            page = page.replace("setTimeout(drawScreen, 500)", "setTimeout(drawScreen, 50)")  # smooth animations
             self.answer(200, "text/html", page.encode())
         elif self.path in ("/teams.json", "/timezones.json"):
             self.answer(200, "application/json", (ROOT / "web" / self.path[1:]).read_bytes())

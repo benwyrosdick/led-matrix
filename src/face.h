@@ -17,6 +17,16 @@ const uint32_t SCORES_STALE_AFTER = 15 * 60 * 1000;  // and scores older than th
 const uint32_t FOULS_STALE_AFTER = 5 * 60 * 1000;    // and fouls older than this
 const int FOULS_PER_UPDATE = 4;                      // games; these are big downloads
 
+const uint32_t SCORE_NEWS_AGE = 5 * 60 * 1000;       // don't celebrate scores that could be older than this
+
+// A football score to celebrate with an animation
+struct Celebration {
+  enum Kind { TOUCHDOWN, EXTRA_POINT, TWO_POINTS, FIELD_GOAL };
+  Kind kind;
+  uint32_t game;
+  Team team;  // with its score right after this
+};
+
 struct Weather {
   bool valid = false;
   int temp = 0, high = 0, low = 0, code = 0;
@@ -33,6 +43,7 @@ SemaphoreHandle_t stateLock;
 Weather weather;
 Settings settings;
 std::vector<Game> games;      // today's, in the order they are shown
+std::vector<Celebration> celebrations;  // waiting to be shown, oldest first
 uint32_t sportsRequest = 0;   // goes up when a settings change makes the games outdated
 uint32_t weatherRequest = 0;  // goes up when a settings change makes the weather outdated
 
@@ -112,6 +123,38 @@ void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
       g.foulPeriod = o.foulPeriod;
       g.foulsAt = o.foulsAt;
       g.foulsTriedAt = o.foulsTriedAt;
+    }
+  }
+}
+
+// Finds the football scores between two updates. Only the totals are compared,
+// so a touchdown and its extra point often arrive together as 7.
+void findScores(const std::vector<Game> &old, std::vector<Game> &list, std::vector<Celebration> &out) {
+  for (Game &g : list) {
+    g.awayBest = g.away.score;
+    g.homeBest = g.home.score;
+    for (const Game &o : old) {
+      if (o.id != g.id || isBasketball(g)) continue;
+      g.touchdownBy = o.touchdownBy;
+      bool recent = o.phase == LIVE && g.fetchedAt - o.fetchedAt < SCORE_NEWS_AGE;
+      for (int i = 0; i < 2; i++) {
+        const Team &before = i ? o.home : o.away, &team = i ? g.home : g.away;
+        int best = i ? o.homeBest : o.awayBest, points = team.score - before.score;
+        (i ? g.homeBest : g.awayBest) = std::max(best, team.score);
+        // The feed sometimes steps back for a moment, so don't repeat a score already seen
+        if (points <= 0 || team.score <= best) continue;
+        auto add = [&](Celebration::Kind kind, int score) {
+          if (!recent || out.size() >= 8) return;
+          out.push_back({kind, g.id, team});
+          out.back().team.score = score;
+        };
+        bool afterTouchdown = g.touchdownBy == team.id;
+        g.touchdownBy = points == 6 ? team.id : 0;
+        if (points >= 6 && points <= 8) add(Celebration::TOUCHDOWN, before.score + 6);
+        if (points == 7 || points == 1) add(Celebration::EXTRA_POINT, team.score);
+        if (points == 8 || (points == 2 && afterTouchdown)) add(Celebration::TWO_POINTS, team.score);  // else a safety
+        if (points == 3) add(Celebration::FIELD_GOAL, team.score);
+      }
     }
   }
 }
@@ -644,10 +687,139 @@ void drawGame(const Game &g, bool hour24) {
   canvas.print(buf);
 }
 
-// Shows the clock, or in sports mode takes turns between today's games
-void drawScreen(const tm &t, time_t now) {
+// A player running for the end zone. done goes from 0 to 1.
+void drawRun(const Team &team, float done, uint32_t ms) {
+  uint16_t color = textColor(team), white = rgb(255, 255, 255);
+  const int ground = 22, goal = 100 - (int)(done * 78);  // the goal line comes in from the right
+  canvas.fillRect(0, ground, 64, 10, rgb(0, 110, 35));
+  for (int x = goal - 96; x < goal; x += 12) canvas.drawFastVLine(x, ground, 10, rgb(150, 190, 150));
+  canvas.fillRect(goal, ground, 64, 10, color);
+  canvas.fillRect(goal, ground, 2, 10, white);
+  for (int i = 0; i < 4; i++) {  // speed lines
+    int x = 64 - (int)(ms / 6 + i * 29) % 90;
+    canvas.drawFastHLine(x, 4 + i * 5, 7, rgb(60, 60, 75));
+  }
+  // H jersey, S skin, W white, B ball
+  static const char *const BODY[] = {"...WWW..", "...WWSW.", "...WWS..", "..HHHH..", ".SHHHHBB", "S.HHHSBB", "..HHHH.."};
+  static const char *const LEGS[3][5] = {
+    {"..WWWW..", ".WW..WW.", "WW....WW", "S......S", "........"},
+    {"..WWW...", "..WWWW..", ".WW.WW..", "WS..WW..", "....SS.."},
+    {"..WWW...", "...WW...", "..WWW...", "..SWW...", "...SS..."},
+  };
+  static const uint8_t STEPS[] = {0, 1, 2, 1};
+  const int step = STEPS[ms / 80 % 4], x = 20 + (int)(done * 14), y = ground - 7 - (step == 0);
+  for (int row = 0; row < 12; row++) {
+    const char *line = row < 7 ? BODY[row] : LEGS[step][row - 7];
+    for (int i = 0; i < 8; i++) {
+      if (line[i] == '.') continue;
+      canvas.drawPixel(x + i, y + row, line[i] == 'H' ? color : line[i] == 'S' ? rgb(200, 130, 80) : line[i] == 'B' ? rgb(255, 110, 0) : white);
+    }
+  }
+}
+
+// A kick through the goalposts, seen from behind the kicker
+void drawKick(bool far, float done, uint32_t ms) {
+  const int bar = far ? 15 : 19, half = far ? 7 : 11, height = far ? 11 : 16;
+  const int ground = far ? 24 : 27;
+  canvas.fillRect(0, ground, 64, 32 - ground, rgb(0, 110, 35));
+  bool through = done > 0.85f;
+  uint16_t post = through && ms / 70 % 2 ? rgb(255, 255, 255) : rgb(255, 200, 0);
+  canvas.fillRect(31, bar, 2, ground - bar, post);
+  canvas.drawFastHLine(32 - half, bar, half * 2, post);
+  canvas.drawFastVLine(32 - half, bar - height, height, post);
+  canvas.drawFastVLine(31 + half, bar - height, height, post);
+
+  // The ball rises, shrinks and turns end over end, starting from one side
+  float flight = std::min(1.0f, done / 0.95f);
+  int x = lroundf((far ? 14 : 24) + flight * (far ? 18 : 8)), y = lroundf(29 + flight * (bar - height / 2 - 29) - 14 * flight * (1 - flight));
+  int size = flight < 0.3f ? 4 : flight < 0.65f ? 3 : 2;
+  bool upright = ms / 90 % 2;
+  uint16_t brown = rgb(255, 110, 0);
+  for (int i = -size; i <= size; i++) {
+    int wide = (size - abs(i) + 1) / 2;
+    if (upright) canvas.drawFastHLine(x - wide, y + i, wide * 2 + 1, brown);
+    else canvas.drawFastVLine(x + i, y - wide, wide * 2 + 1, brown);
+  }
+  canvas.drawPixel(x, y, rgb(255, 255, 255));
+}
+
+// What was scored, over the team's logo and new score
+void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) {
+  uint16_t color = textColor(team), white = rgb(255, 255, 255), yellow = rgb(255, 220, 0);
+  for (int i = 0; confetti && i < 26; i++) {
+    int y = (int)(i * 23 + ms / (28 + i % 4 * 9)) % 38 - 3;
+    canvas.drawPixel((i * 37 + i / 9) % 64, y, i % 3 == 0 ? white : i % 3 == 1 ? color : yellow);
+  }
+  char typed[16];  // the words appear a letter at a time
+  copyText(typed, std::min((size_t)(ms / 45) + 2, sizeof typed), text);
+  int x = (65 - 6 * (int)strlen(text)) / 2;
+  canvas.fillRect(0, 1, 64, 9, 0);  // keeps the words readable
+  canvas.setTextSize(1);
+  canvas.setTextColor(ms / 220 % 2 ? white : color);
+  canvas.setCursor(x, 2);
+  canvas.print(typed);
+  drawLogo(4, 12, team);
+  char score[8];
+  snprintf(score, sizeof score, "%d", team.score);
+  int width = 12 * (int)strlen(score) - 2;
+  canvas.fillRect(46 - width / 2 - 1, 13, width + 2, 16, 0);
+  canvas.setTextSize(2);
+  canvas.setTextColor(yellow);
+  canvas.setCursor(46 - width / 2, 14);
+  canvas.print(score);
+}
+
+// Draws the moment ms after the start. Returns false once it is over.
+bool drawCelebration(const Celebration &c, uint32_t ms) {
+  struct Style { const char *text; bool run; uint32_t action, total; };
+  static const Style STYLES[] = {  // in the order of Celebration::Kind
+    {"TOUCHDOWN", true, 1700, 5000},
+    {"PAT GOOD", false, 1000, 2800},
+    {"2 POINTS", true, 1000, 2800},
+    {"FIELD GOAL", false, 1500, 4200},
+  };
+  const Style &style = STYLES[c.kind];
+  if (ms >= style.total) return false;
+  canvas.fillScreen(0);
+  float done = (float)ms / style.action;
+  if (ms >= style.action) drawScored(c.team, style.text, c.kind == Celebration::TOUCHDOWN, ms - style.action);
+  else if (style.run) drawRun(c.team, done, ms);
+  else drawKick(c.kind == Celebration::FIELD_GOAL, done, ms);
+  return true;
+}
+
+// Shows the clock, or in sports mode takes turns between today's games.
+// Returns true during an animation, which needs drawing again right away.
+bool drawScreen(const tm &t, time_t now) {
   static uint32_t switchedAt = 0;
   static size_t slot = 0;
+  static uint32_t celebratingSince = 0;
+  static bool celebrating = false;
+  uint32_t scoredGame = 0;  // the game to show after its animation
+  while (true) {
+    Celebration c;
+    xSemaphoreTake(stateLock, portMAX_DELAY);
+    if (!settings.sports) celebrations.clear();
+    bool any = !celebrations.empty();
+    if (any) c = celebrations.front();
+    xSemaphoreGive(stateLock);
+    if (!any) {
+      celebrating = false;
+      break;
+    }
+    if (!celebrating) celebratingSince = millis();
+    celebrating = true;
+    if (drawCelebration(c, millis() - celebratingSince)) {
+      present();
+      return true;
+    }
+    celebrating = false;
+    scoredGame = c.game;
+    xSemaphoreTake(stateLock, portMAX_DELAY);
+    if (!celebrations.empty()) celebrations.erase(celebrations.begin());
+    xSemaphoreGive(stateLock);
+  }
+
   Game game;
   bool showGame = false, hour24;
   xSemaphoreTake(stateLock, portMAX_DELAY);
@@ -657,10 +829,17 @@ void drawScreen(const tm &t, time_t now) {
     for (const Game &g : games) {
       if (g.day == sportsDay(now) && millis() - g.fetchedAt < SCORES_STALE_AFTER) shown.push_back(&g);
     }
-    size_t slots = shown.size() + (settings.sportsClock ? 1 : 0);
+    bool stay = settings.stayLive && std::any_of(shown.begin(), shown.end(), [](const Game *g) { return isPlaying(*g); });
+    if (stay) shown.erase(std::remove_if(shown.begin(), shown.end(), [](const Game *g) { return !isPlaying(*g); }), shown.end());
+    size_t slots = shown.size() + (settings.sportsClock && !stay ? 1 : 0);
     if (millis() - switchedAt >= settings.gameSeconds * 1000 - 100) {
       switchedAt = millis();
       slot++;
+    }
+    for (size_t i = 0; scoredGame && i < shown.size(); i++) {
+      if (shown[i]->id != scoredGame) continue;
+      slot = i;
+      switchedAt = millis();
     }
     if (slot >= slots) slot = 0;
     if (slot < shown.size()) {
@@ -669,7 +848,11 @@ void drawScreen(const tm &t, time_t now) {
     }
   }
   xSemaphoreGive(stateLock);
-  if (!showGame) return drawClock(t, now);
+  if (!showGame) {
+    drawClock(t, now);
+    return false;
+  }
   drawGame(game, hour24);
   present();
+  return false;
 }

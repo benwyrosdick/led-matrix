@@ -58,6 +58,9 @@ struct Game {
   int awayFouls = 0, homeFouls = 0;
   int foulPeriod = 0;       // the period they were counted for, 0 if unknown
   uint32_t foulsAt = 0, foulsTriedAt = 0;  // millis()
+  // Football scoring, worked out by comparing updates
+  int awayBest = 0, homeBest = 0;  // the highest scores seen
+  int touchdownBy = 0;      // team id, while its extra point is still to come
 };
 
 inline void copyText(char *to, size_t size, const char *from) { snprintf(to, size, "%s", from ? from : ""); }
@@ -177,6 +180,11 @@ bool readScoreboard(Reader &in, Callback onGame) {
     Game g;
     if (readGame(doc.as<JsonObjectConst>(), g)) onGame(g);
   }
+}
+
+// Under way, and not stopped for halftime or a delay
+inline bool isPlaying(const Game &g) {
+  return g.phase == LIVE && !strstr(g.status, "HALFTIME") && !strstr(g.status, "DELAY") && !strstr(g.status, "SUSPEND");
 }
 
 inline bool isBasketball(const Game &g) { return strstr(LEAGUES[g.league].path, "basketball/") != nullptr; }

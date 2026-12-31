@@ -204,7 +204,10 @@ uint32_t fetchSports() {
 
   xSemaphoreTake(stateLock, portMAX_DELAY);
   bool current = request == sportsRequest;
-  if (current) games = found;
+  if (current) {
+    findScores(games, found, celebrations);
+    games = found;
+  }
   xSemaphoreGive(stateLock);
   if (current) fetchFouls(found, request);
   uint32_t took = millis() - started;
@@ -510,14 +513,15 @@ void loop() {
     return;
   }
   static time_t last = 0;
+  static bool animating = false;
   time_t now = time(nullptr);
-  if (now > 1700000000 && (now != last || redraw)) {  // the time is known, and something changed
+  if (now > 1700000000 && (now != last || redraw || animating)) {  // the time is known, and something changed
     redraw = false;
     if (last == 0) Serial.printf("time synced: %s", ctime(&now));
     last = now;
     tm t;
     localtime_r(&now, &t);
-    drawScreen(t, now);
+    animating = drawScreen(t, now);
   }
   delay(20);
 }

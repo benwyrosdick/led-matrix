@@ -62,6 +62,10 @@ When there are games that day, the panel takes turns showing them, with live gam
 - **Live basketball:** a team on each side with its score, name and fouls this period (`FLS`), and the game clock, period and TV network in the middle. `BONUS` appears above the fouls of the team that shoots free throws because of the other team's fouls. In men's games it means one-and-one, and `BONUS+` means two shots.
 - **Final:** the score, with the losing team dimmed
 
+Touchdowns, extra points, two-point conversions and field goals in the games you follow play a short animation, then the panel shows that game. It interrupts whatever is on the panel, whichever team scored.
+
+Turn on **Stay on live games** to show only the games being played. If there are several, they take turns. At halftime or during a delay, with no other game being played, the clock and other games come back.
+
 Scores update about every 30 seconds during games and every 5 minutes otherwise. Large scoreboards, such as the football top 25 on a Saturday, can take longer. On days without games, the panel shows the clock.
 
 Fouls are counted from each game's play-by-play, up to four games per update, so they can trail the score. There is no possession arrow, because the feed doesn't include it.
@@ -94,7 +98,7 @@ pio pkg install                      # once, to download the libraries
 python3 tools/simulator/serve.py     # then open http://localhost:8032
 ```
 
-This runs the clock's own drawing, scoreboard and settings code behind the real settings page. Extra controls let you show example games for every situation, choose the weather, and change the date and time. Setting a past date replays that day's real scores. It needs Python 3 and `g++`.
+This runs the clock's own drawing, scoreboard and settings code behind the real settings page. Extra controls let you show example games for every situation, play the scoring animations, choose the weather, and change the date and time. Setting a past date replays that day's real scores. It needs Python 3 and `g++`.
 
 It doesn't simulate the ESP32 itself, so WiFi, updates, memory limits and the panel's wiring and colors still need checking on the clock.
 

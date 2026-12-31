@@ -132,7 +132,10 @@ int main() {
       }
       sortGames(found);
       keepFouls(games, found);
-      if (ok) games = found;
+      if (ok) {
+        findScores(games, found, celebrations);
+        games = found;
+      }
       reply(ok, std::to_string(found.size()));
     } else if (command == "foulsurl") {  // the next live basketball game's "id url"
       Game *next = nextForFouls(games);

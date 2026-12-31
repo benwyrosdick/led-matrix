@@ -34,6 +34,7 @@ struct Settings {
   bool showSunset = true;
   bool sports = false;      // show games when there are any, else always the clock
   bool sportsClock = true;  // include the clock when showing games
+  bool stayLive = false;    // while games are being played, show only those
   int gameSeconds = 8;      // how long each game stays up
   Follow follows[MAX_FOLLOWS];
   int followCount = 0;
@@ -55,6 +56,7 @@ struct Settings {
     o["showSunset"] = showSunset;
     o["sports"] = sports;
     o["sportsClock"] = sportsClock;
+    o["stayLive"] = stayLive;
     o["gameSeconds"] = gameSeconds;
     JsonArray list = o["follows"].to<JsonArray>();
     for (int i = 0; i < followCount; i++) {
@@ -86,6 +88,7 @@ struct Settings {
     if (o["showSunset"].is<bool>()) showSunset = o["showSunset"];
     if (o["sports"].is<bool>()) sports = o["sports"];
     if (o["sportsClock"].is<bool>()) sportsClock = o["sportsClock"];
+    if (o["stayLive"].is<bool>()) stayLive = o["stayLive"];
     if (o["gameSeconds"].is<int>()) gameSeconds = o["gameSeconds"];
     if (gameSeconds < 3 || gameSeconds > 60) return "seconds per game must be 3 to 60";
     if (o["follows"].is<JsonArrayConst>()) {
