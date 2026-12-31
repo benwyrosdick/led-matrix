@@ -155,9 +155,10 @@ int main() {
       for (Game &g : games) {
         if (g.id != id) continue;
         FileReader reader(path);
-        ok = readFouls(reader, g);
-        g.foulsTriedAt = millis();
-        if (ok) g.foulsAt = g.foulsTriedAt;
+        std::vector<Basket> baskets;
+        ok = readPlays(reader, g, baskets);
+        playsRead(g, ok, baskets);
+        addBaskets(g, baskets, celebrations);
       }
       reply(ok, "");
     } else if (command == "frame") {  // frame <now>: 64x32 RGB565 pixels

@@ -82,14 +82,21 @@ SCORING = {
     "td2": ("Football: touchdown and two points", 14, 22),
 }
 
+BASKETS = {  # name -> (label, points for each new shot)
+    "ft": ("Basketball: free throws", [1, 1]), "two": ("Basketball: two points", [2]), "three": ("Basketball: three points", [3]),
+}
+
 
 def scoring(name, after):
+    if name in BASKETS:
+        label, shots = BASKETS[name]
+        return example(label, "mbb", "in", "IN_PROGRESS", 2, "8:15", aub(64 + sum(shots) * after), ill(66), network="SEC Network")
     label, *scores = SCORING[name]
     return example(label, "cfb", "in", "IN_PROGRESS", 3, "6:41", lou(17), aub(scores[after]),
                    {"possession": "97", "down": 1, "distance": 10, "yardLine": 75, "shortDownDistanceText": "1st & 10"})
 
 
-IDS = {name: i + 1 for i, name in enumerate([*EXAMPLES, *SCORING])}
+IDS = {name: i + 1 for i, name in enumerate([*EXAMPLES, *SCORING, *BASKETS])}
 
 
 def build():
@@ -170,7 +177,7 @@ class Simulator:
                 path = WORK / f"scores-{league}-{group}.json"
                 path.write_bytes(urlopen(url, timeout=20).read())
                 files.append(f"{league} {group} {path}")
-        elif self.games in SCORING:
+        elif self.games in SCORING or self.games in BASKETS:
             self.run(f"scores {now} 1")  # forget the last time
             self.run(f"scores {now} 1 " + " ".join(self.write_examples(now, {self.games: scoring(self.games, 0)})))
             files = self.write_examples(now, {self.games: scoring(self.games, 1)})
@@ -183,6 +190,19 @@ class Simulator:
         return int(count)
 
     def load_fouls(self):
+        if self.games in BASKETS:
+            half, score = {"period": {"number": 2}}, 64
+            plays = [{**half, "type": {"text": "PersonalFoul"}, "team": {"id": side}} for side in ["2"] * 6 + ["356"] * 8]
+            plays.append({**half, "scoringPlay": True, "scoreValue": 2, "awayScore": score, "homeScore": 66, "team": {"id": "356"}})
+            new = []
+            for value in BASKETS[self.games][1]:
+                score += value
+                new.append({**half, "scoringPlay": True, "scoreValue": value, "awayScore": score, "homeScore": 66, "team": {"id": "2"}})
+            for shown in (plays, plays + new):
+                path = WORK / "example-plays.json"
+                path.write_text(json.dumps({"plays": shown}, separators=(",", ":")))
+                self.run(f"fouls {IDS[self.games]} {path}")
+            return
         if self.games != "real":
             for name, fouls in FOULS.items():
                 if self.games not in (name, "all"):
@@ -236,7 +256,7 @@ class Simulator:
     def state(self):
         return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0,
                 "brightness": int(self.run(f"brightness {self.now()}")[1]), "note": self.note,
-                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING).items()],
+                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING | BASKETS).items()],
                 "weatherOptions": [["real", "Real weather"]] + [[k, v[0]] for k, v in WEATHER.items()]}
 
     def change(self, changes):

@@ -17,14 +17,21 @@ const uint32_t SCORES_STALE_AFTER = 15 * 60 * 1000;  // and scores older than th
 const uint32_t FOULS_STALE_AFTER = 5 * 60 * 1000;    // and fouls older than this
 const int FOULS_PER_UPDATE = 4;                      // games; these are big downloads
 
+const uint32_t BASKET_AGE = 2 * 60 * 1000;           // baskets wait this long for their game's turn
+const int BASKETS_PER_GAME = 3;                      // the newest ones, so a game isn't hidden for long
 const uint32_t SCORE_NEWS_AGE = 5 * 60 * 1000;       // don't celebrate scores that could be older than this
 
-// A football score to celebrate with an animation
+// A score to celebrate with an animation. Football interrupts whatever is on the
+// panel. Baskets are too frequent for that, so they wait until their game is on.
 struct Celebration {
-  enum Kind { TOUCHDOWN, EXTRA_POINT, TWO_POINTS, FIELD_GOAL };
+  enum Kind { TOUCHDOWN, EXTRA_POINT, TWO_POINTS, FIELD_GOAL, FREE_THROW, TWO_POINTER, THREE_POINTER };
   Kind kind;
   uint32_t game;
   Team team;  // with its score right after this
+  int count = 1;  // free throws in a row
+  uint32_t at = 0;  // millis()
+
+  bool isBasket() const { return kind >= FREE_THROW; }
 };
 
 struct Weather {
@@ -113,7 +120,7 @@ String summaryUrl(const Game &g) {
   return String(url);
 }
 
-// Scoreboards don't include fouls, so carry over what we had
+// Scoreboards don't include plays, so carry over what we had
 void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
   for (Game &g : list) {
     for (const Game &o : old) {
@@ -123,6 +130,7 @@ void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
       g.foulPeriod = o.foulPeriod;
       g.foulsAt = o.foulsAt;
       g.foulsTriedAt = o.foulsTriedAt;
+      g.playsPoints = o.playsPoints;
     }
   }
 }
@@ -144,7 +152,7 @@ void findScores(const std::vector<Game> &old, std::vector<Game> &list, std::vect
         // The feed sometimes steps back for a moment, so don't repeat a score already seen
         if (points <= 0 || team.score <= best) continue;
         auto add = [&](Celebration::Kind kind, int score) {
-          if (!recent || out.size() >= 8) return;
+          if (!recent || out.size() >= 24) return;
           out.push_back({kind, g.id, team});
           out.back().team.score = score;
         };
@@ -159,12 +167,33 @@ void findScores(const std::vector<Game> &old, std::vector<Game> &list, std::vect
   }
 }
 
-// The live basketball game that has waited longest for its fouls
+// Call after trying to read a game's plays, with the baskets that were new
+void playsRead(Game &g, bool ok, std::vector<Basket> &baskets) {
+  uint32_t now = millis();
+  if (!g.foulsAt || now - g.foulsAt > SCORE_NEWS_AGE) baskets.clear();  // could be old
+  g.foulsTriedAt = now;
+  if (ok) g.foulsAt = now;
+}
+
+void addBaskets(const Game &g, const std::vector<Basket> &baskets, std::vector<Celebration> &out) {
+  for (const Basket &b : baskets) {
+    auto mine = [&](const Celebration &c) { return c.isBasket() && c.game == g.id; };
+    if (std::count_if(out.begin(), out.end(), mine) >= BASKETS_PER_GAME) out.erase(std::find_if(out.begin(), out.end(), mine));
+    if (out.size() >= 16) return;
+    static const Celebration::Kind KINDS[] = {Celebration::FREE_THROW, Celebration::TWO_POINTER, Celebration::THREE_POINTER};
+    out.push_back({KINDS[b.value - 1], g.id, b.home ? g.home : g.away, b.count, (uint32_t)millis()});
+    out.back().team.score = b.score;
+  }
+}
+
+// The basketball game that has waited longest for its plays. A finished one
+// needs them once more, for the last baskets.
 Game *nextForFouls(std::vector<Game> &list) {
   Game *next = nullptr;
   uint32_t now = millis(), longest = 0;
   for (Game &g : list) {
-    if (g.phase != LIVE || !isBasketball(g)) continue;
+    bool lastBaskets = g.phase == FINISHED && g.playsPoints >= 0 && g.playsPoints < g.away.score + g.home.score;
+    if (!isBasketball(g) || (g.phase != LIVE && !lastBaskets)) continue;
     uint32_t waited = g.foulsTriedAt ? now - g.foulsTriedAt : UINT32_MAX;
     if (waited > longest) {
       next = &g;
@@ -769,6 +798,60 @@ void drawKick(bool far, float done, uint32_t ms) {
   canvas.drawPixel(x, y, rgb(255, 255, 255));
 }
 
+// A shot at the basket, from further out for more points
+void drawShot(const Team &team, Celebration::Kind kind, float done, uint32_t ms) {
+  uint16_t color = textColor(team), white = rgb(255, 255, 255), skin = rgb(200, 130, 80), orange = rgb(255, 90, 0);
+  const int floor = 28, rim = 13;
+  bool three = kind == Celebration::THREE_POINTER, free = kind == Celebration::FREE_THROW;
+  const int from = three ? 5 : free ? 23 : 32;  // the shooter
+  canvas.fillRect(0, floor, 64, 4, rgb(120, 65, 20));
+  canvas.fillRect(from + (three ? 6 : 5), floor, 2, 4, three || free ? white : rgb(120, 65, 20));  // three-point or free throw line
+
+  // The ball goes up from the hands, over the rim and down through the net
+  const float RELEASE = 0.2f, ARRIVE = 0.78f;
+  const int handX = from + 4, handY = floor - 14, hoopX = 53;
+  int jump = free ? 0 : lroundf(3 * std::max(0.0f, 1 - fabsf(done - RELEASE) / RELEASE));
+  float x = handX, y = handY - jump;
+  bool swish = done >= ARRIVE;
+  if (swish) {
+    x = hoopX;
+    y = rim + (done - ARRIVE) / (1 - ARRIVE) * 12;
+  } else if (done > RELEASE) {
+    float flight = (done - RELEASE) / (ARRIVE - RELEASE);
+    x = handX + flight * (hoopX - handX);
+    y = handY - 3 * !free + flight * (rim - handY + 3 * !free) - (three ? 40 : free ? 32 : 28) * flight * (1 - flight);
+  }
+
+  canvas.fillRect(59, 3, 2, 11, white);  // backboard and post
+  canvas.fillRect(62, 8, 2, floor - 8, rgb(100, 100, 115));
+  canvas.drawFastHLine(61, 9, 1, rgb(100, 100, 115));
+  int sway = swish && ms / 60 % 2;
+  for (int i = 0; i < 5; i++) {  // net
+    for (int j = i % 2; j < 7 - i / 2; j += 2) {
+      if (j >= i / 2) canvas.drawPixel(50 + j + (i > 2 ? sway : 0), rim + 1 + i, rgb(150, 150, 165));
+    }
+  }
+  if (done > RELEASE && !swish) {  // trail
+    for (int i = 1; three && i <= 3; i++) {
+      float before = std::max(0.0f, (done - i * 0.035f - RELEASE) / (ARRIVE - RELEASE));
+      canvas.drawPixel(lroundf(handX + before * (hoopX - handX)), lroundf(handY - 3 + before * (rim - handY + 3) - 40 * before * (1 - before)), i == 1 ? rgb(255, 200, 0) : rgb(150, 50, 0));
+    }
+  }
+  int bx = lroundf(x), by = lroundf(y);
+  canvas.fillRect(bx - 1, by - 2, 3, 5, orange);
+  canvas.fillRect(bx - 2, by - 1, 5, 3, orange);
+  canvas.drawPixel(bx, by, rgb(120, 40, 0));
+  canvas.drawFastHLine(50, rim, 8, rgb(255, 40, 0));  // the front of the rim
+
+  const int top = floor - 12 - jump;  // the shooter, arms up
+  canvas.fillRect(from, top, 3, 3, skin);
+  canvas.fillRect(from - 1, top + 3, 4, 4, color);
+  canvas.drawLine(from + 3, top + 3, from + 4, top + 1, skin);
+  canvas.fillRect(from - 1, top + 7, 4, 2, color);
+  canvas.drawFastVLine(from - 1, top + 9, 3, skin);
+  canvas.drawFastVLine(from + 2, top + 9, 3, skin);
+}
+
 // What was scored, over the team's logo and new score
 void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) {
   uint16_t color = textColor(team), white = rgb(255, 255, 255), yellow = rgb(255, 220, 0);
@@ -784,9 +867,9 @@ void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) 
   canvas.setTextColor(ms / 220 % 2 ? white : color);
   canvas.setCursor(x, 2);
   canvas.print(typed);
-  drawLogo(4, 12, team);
   char score[8];
   snprintf(score, sizeof score, "%d", team.score);
+  drawLogo(strlen(score) > 2 ? 1 : 4, 12, team);
   int width = 12 * (int)strlen(score) - 2;
   canvas.fillRect(46 - width / 2 - 1, 13, width + 2, 16, 0);
   canvas.setTextSize(2);
@@ -797,19 +880,26 @@ void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) 
 
 // Draws the moment ms after the start. Returns false once it is over.
 bool drawCelebration(const Celebration &c, uint32_t ms) {
-  struct Style { const char *text; bool run; uint32_t action, total; };
+  struct Style { const char *text; uint32_t action, total; };
   static const Style STYLES[] = {  // in the order of Celebration::Kind
-    {"TOUCHDOWN", true, 1700, 5000},
-    {"PAT GOOD", false, 1000, 2800},
-    {"2 POINTS", true, 1000, 2800},
-    {"FIELD GOAL", false, 1500, 4200},
+    {"TOUCHDOWN", 1700, 5000},
+    {"PAT GOOD", 1000, 2800},
+    {"2 POINTS", 1000, 2800},
+    {"FIELD GOAL", 1500, 4200},
+    {"FREE THROW", 900, 2300},
+    {"2 POINTS", 900, 2300},
+    {"3 POINTER", 1300, 3400},
   };
   const Style &style = STYLES[c.kind];
   if (ms >= style.total) return false;
   canvas.fillScreen(0);
   float done = (float)ms / style.action;
-  if (ms >= style.action) drawScored(c.team, style.text, c.kind == Celebration::TOUCHDOWN, ms - style.action);
-  else if (style.run) drawRun(c.team, done, ms);
+  char text[24];
+  if (c.count > 1) snprintf(text, sizeof text, "%d FT GOOD", c.count);
+  else copyText(text, sizeof text, style.text);
+  if (ms >= style.action) drawScored(c.team, text, c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::THREE_POINTER, ms - style.action);
+  else if (c.isBasket()) drawShot(c.team, c.kind, done, ms);
+  else if (c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::TWO_POINTS) drawRun(c.team, done, ms);
   else drawKick(c.kind == Celebration::FIELD_GOAL, done, ms);
   return true;
 }
@@ -819,31 +909,37 @@ bool drawCelebration(const Celebration &c, uint32_t ms) {
 bool drawScreen(const tm &t, time_t now) {
   static uint32_t switchedAt = 0;
   static size_t slot = 0;
-  static uint32_t celebratingSince = 0;
+  static uint32_t onPanel = 0;  // id of the game being shown, 0 for the clock
+  static Celebration current;
+  static uint32_t startedAt = 0;
   static bool celebrating = false;
   uint32_t scoredGame = 0;  // the game to show after its animation
   while (true) {
-    Celebration c;
     xSemaphoreTake(stateLock, portMAX_DELAY);
-    if (!settings.sports) celebrations.clear();
-    bool any = !celebrations.empty();
-    if (any) c = celebrations.front();
-    xSemaphoreGive(stateLock);
-    if (!any) {
+    if (!settings.sports) {
+      celebrations.clear();
       celebrating = false;
-      break;
     }
-    if (!celebrating) celebratingSince = millis();
-    celebrating = true;
-    if (drawCelebration(c, millis() - celebratingSince)) {
+    if (!celebrating) {
+      uint32_t ms = millis();
+      auto old = [&](const Celebration &c) { return c.isBasket() && ms - c.at > BASKET_AGE; };
+      celebrations.erase(std::remove_if(celebrations.begin(), celebrations.end(), old), celebrations.end());
+      auto next = std::find_if(celebrations.begin(), celebrations.end(), [&](const Celebration &c) { return !c.isBasket() || c.game == onPanel; });
+      if (next != celebrations.end()) {
+        current = *next;
+        celebrations.erase(next);
+        startedAt = ms;
+        celebrating = true;
+      }
+    }
+    xSemaphoreGive(stateLock);
+    if (!celebrating) break;
+    if (drawCelebration(current, millis() - startedAt)) {
       present();
       return true;
     }
     celebrating = false;
-    scoredGame = c.game;
-    xSemaphoreTake(stateLock, portMAX_DELAY);
-    if (!celebrations.empty()) celebrations.erase(celebrations.begin());
-    xSemaphoreGive(stateLock);
+    scoredGame = current.game;
   }
 
   Game game;
@@ -874,6 +970,7 @@ bool drawScreen(const tm &t, time_t now) {
     }
   }
   xSemaphoreGive(stateLock);
+  onPanel = showGame ? game.id : 0;
   if (!showGame) {
     drawClock(t, now);
     return false;

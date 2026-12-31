@@ -34,7 +34,7 @@ struct String : std::string {
 inline uint32_t millis() {
   using namespace std::chrono;
   static auto started = steady_clock::now();
-  return duration_cast<milliseconds>(steady_clock::now() - started).count();
+  return 1000 + duration_cast<milliseconds>(steady_clock::now() - started).count();  // the code uses 0 for "never"
 }
 
 // Only one thread here, so locks do nothing

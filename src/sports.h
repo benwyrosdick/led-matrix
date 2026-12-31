@@ -1,7 +1,9 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <time.h>
+#include <vector>
 
 // Reads ESPN's public scoreboard feed. It is unofficial, so it could change.
 
@@ -58,6 +60,7 @@ struct Game {
   int awayFouls = 0, homeFouls = 0;
   int foulPeriod = 0;       // the period they were counted for, 0 if unknown
   uint32_t foulsAt = 0, foulsTriedAt = 0;  // millis()
+  int playsPoints = -1;     // both teams' points in the plays read so far, -1 before any
   // Football scoring, worked out by comparing updates
   int awayBest = 0, homeBest = 0;  // the highest scores seen
   int touchdownBy = 0;      // team id, while its extra point is still to come
@@ -195,12 +198,24 @@ inline int foulPeriod(const Game &g) {
   return g.period < last ? g.period : last;
 }
 
-// Counts both teams' fouls this period from a game summary. Returns false, and
-// leaves the game alone, if there is no play-by-play or it was cut short.
+// A made basketball shot, or several free throws in a row
+struct Basket {
+  bool home;
+  int value;  // 1 to 3
+  int count;
+  int score;  // the team's, right after it
+};
+
+// Counts both teams' fouls this period from a game summary, and adds the
+// baskets since the last time. Returns false, and leaves the game alone, if
+// there is no play-by-play or it was cut short.
 template <typename Reader>
-bool readFouls(Reader &in, Game &g) {
+bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
   JsonDocument filter;
   filter["period"]["number"] = filter["type"]["text"] = filter["team"]["id"] = true;
+  filter["scoringPlay"] = filter["scoreValue"] = filter["awayScore"] = filter["homeScore"] = true;
+  std::vector<Basket> made;
+  int points = std::max(0, g.playsPoints);
   int away = 0, home = 0, period = foulPeriod(g);
   for (bool found = false; !found;) {  // video clips have a short "plays" list too
     if (!skipPast(in, "\"plays\":[")) return false;
@@ -215,10 +230,25 @@ bool readFouls(Reader &in, Game &g) {
       int number = play["period"]["number"] | 0;
       if (!number) continue;
       found = true;
+      int team = atoi(play["team"]["id"] | "0");
+      int awayScore = play["awayScore"] | 0, homeScore = play["homeScore"] | 0, value = play["scoreValue"] | 0;
+      // Plays aren't numbered in order, but the points only go up
+      if ((play["scoringPlay"] | false) && awayScore + homeScore > points) {
+        points = awayScore + homeScore;
+        bool atHome = team == g.home.id;
+        if (g.playsPoints >= 0 && value >= 1 && value <= 3 && (atHome || team == g.away.id)) {
+          int score = atHome ? homeScore : awayScore;
+          if (value == 1 && !made.empty() && made.back().value == 1 && made.back().home == atHome) {
+            made.back().count++;
+            made.back().score = score;
+          } else {
+            made.push_back({atHome, value, 1, score});
+          }
+        }
+      }
       Game at = g;
       at.period = number;
       if (foulPeriod(at) != period || !strstr(play["type"]["text"] | "", "Foul")) continue;
-      int team = atoi(play["team"]["id"] | "0");
       if (team == g.away.id) away++;
       if (team == g.home.id) home++;
     }
@@ -226,6 +256,8 @@ bool readFouls(Reader &in, Game &g) {
   g.awayFouls = away;
   g.homeFouls = home;
   g.foulPeriod = period;
+  g.playsPoints = g.phase == FINISHED ? std::max(points, g.away.score + g.home.score) : points;
+  baskets.insert(baskets.end(), made.begin(), made.end());
   return true;
 }
 

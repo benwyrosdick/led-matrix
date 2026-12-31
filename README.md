@@ -66,11 +66,13 @@ When there are games that day, the panel takes turns showing them, with live gam
 
 Touchdowns, extra points, two-point conversions and field goals in the games you follow play a short animation, then the panel shows that game. It interrupts whatever is on the panel, whichever team scored.
 
+Basketball free throws, two-pointers and three-pointers have shorter animations. Baskets are frequent, so they never interrupt another game. They wait up to 2 minutes for their own game's turn, and only the newest three play.
+
 Turn on **Stay on live games** to show only the games being played. If there are several, they take turns. At halftime or during a delay, with no other game being played, the clock and other games come back.
 
 Scores update about every 30 seconds during games and every 5 minutes otherwise. Large scoreboards, such as the football top 25 on a Saturday, can take longer. On days without games, the panel shows the clock.
 
-Fouls are counted from each game's play-by-play, up to four games per update, so they can trail the score. There is no possession arrow, because the feed doesn't include it.
+Fouls are counted from each game's play-by-play, up to four games per update, so they can trail the score. The basket animations use the same data. There is no possession arrow, because the feed doesn't include it.
 
 Scores come from ESPN's public feed, which is unofficial and could change without notice.
 

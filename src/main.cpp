@@ -146,7 +146,7 @@ bool fetchScoreboard(int league, int group, int32_t day, const Settings &s, std:
   return ok;
 }
 
-// Updates the fouls of the basketball games that have waited longest
+// Updates the fouls and baskets of the basketball games that have waited longest
 void fetchFouls(std::vector<Game> list, uint32_t request) {
   for (int i = 0; i < FOULS_PER_UPDATE; i++) {
     Game *next = nextForFouls(list);
@@ -157,17 +157,20 @@ void fetchFouls(std::vector<Game> list, uint32_t request) {
     http.useHTTP10(true);
     http.setTimeout(10000);
     bool ok = false;
+    std::vector<Basket> baskets;
     if (http.begin(client, summaryUrl(*next)) && http.GET() == 200) {
       DownloadReader reader(client);
-      ok = readFouls(reader, *next);
+      ok = readPlays(reader, *next, baskets);
     }
     http.end();
-    next->foulsTriedAt = millis();
-    if (ok) next->foulsAt = next->foulsTriedAt;
-    if (!ok) Serial.printf("sports: no fouls for game %u\n", (unsigned)next->id);
+    playsRead(*next, ok, baskets);
+    if (!ok) Serial.printf("sports: no plays for game %u\n", (unsigned)next->id);
     xSemaphoreTake(stateLock, portMAX_DELAY);
     bool current = request == sportsRequest;
-    if (current) keepFouls(list, games);
+    if (current) {
+      keepFouls(list, games);
+      addBaskets(*next, baskets, celebrations);
+    }
     xSemaphoreGive(stateLock);
     if (!current) return;
   }
