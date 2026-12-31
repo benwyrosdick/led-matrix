@@ -27,9 +27,10 @@ jobs:
           path: ~/.platformio
           key: pio-${{ hashFiles('platformio.ini') }}
       - run: pip install platformio==6.2.0
-      - run: pio run
+      - run: pio run -e clock -e clock-s3
       - run: |
           cp .pio/build/clock/firmware.bin firmware.bin
+          cp .pio/build/clock-s3/firmware.bin firmware-s3.bin
           echo "$FW_VERSION" > version.txt
-          gh release create "v$FW_VERSION" firmware.bin version.txt \
+          gh release create "v$FW_VERSION" firmware.bin firmware-s3.bin version.txt \
             --target "$GITHUB_SHA" --title "v$FW_VERSION" --generate-notes --latest

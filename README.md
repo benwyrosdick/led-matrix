@@ -12,11 +12,15 @@ A WiFi clock and weather display for a 64x32 HUB75 RGB LED panel, driven by an E
 
 ## Hardware
 
-- An original ESP32 board with 4 MB of flash, such as a WROOM-32 DevKit
+- One of these boards:
+  - An original ESP32 board with 4 MB of flash, such as a WROOM-32 DevKit
+  - An ESP32-S3 board with a HUB75 connector that identifies itself as `RGB_Matrix_HUB75_S3`, with 16 MB of flash
 - A 64x32 HUB75 panel (built for a Waveshare one)
 - A 5V supply for the panel, 4A or more. Don't power the panel from the ESP32.
 
-Wire the ESP32 to the panel's **input** connector, and join the ESP32 and power supply grounds.
+The S3 board connects to the panel's **input** connector with a HUB75 cable. Its pins are in `src/main.cpp`; other S3 boards may use different ones.
+
+For the original ESP32, wire it to the panel's **input** connector, and join the ESP32 and power supply grounds.
 
 | Panel | GPIO | Panel | GPIO |
 |---|---|---|---|
@@ -38,6 +42,8 @@ This needs a USB cable and [PlatformIO](https://platformio.org/install/cli).
    ```
    FW_VERSION=1 GITHUB_REPOSITORY=benwyrosdick/led-matrix pio run -t upload
    ```
+
+   For the S3 board, use `pio run -e clock-s3 -t upload` instead.
 
 The clock saves the WiFi details in its own memory, then installs the latest release. Git ignores `secrets.h`, and released firmware doesn't contain your WiFi details. Don't share firmware you build yourself, because it does.
 
@@ -78,7 +84,7 @@ Scores come from ESPN's public feed, which is unofficial and could change withou
 
 ## Updates
 
-Pushing a firmware change to `main` makes [GitHub Actions](.github/workflows/release.yml) build it and publish the next version. The clock checks for a new version at startup and about every 15 minutes, or when you press **Check for updates** on the settings page.
+Pushing a firmware change to `main` makes [GitHub Actions](.github/workflows/release.yml) build it for both boards and publish the next version. Each clock installs only the file for its own board. The clock checks for a new version at startup and about every 15 minutes, or when you press **Check for updates** on the settings page.
 
 - The repository must be public, because the clock downloads releases without logging in.
 - Anyone who can push to `main` can change what runs on your clock.
@@ -87,7 +93,7 @@ Pushing a firmware change to `main` makes [GitHub Actions](.github/workflows/rel
 ## Development
 
 ```
-pio run -t upload          # build and flash over USB
+pio run -t upload          # build and flash over USB (add -e clock-s3 for the S3 board)
 pio device monitor         # view the log
 ```
 

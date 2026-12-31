@@ -24,14 +24,25 @@ const uint32_t RETRY_INTERVAL = 30 * 1000;
 const uint32_t UPDATE_INTERVAL = 15 * 60 * 1000;
 const uint32_t HEALTH_TIMEOUT = 10 * 60 * 1000;    // undo an update that can't get online
 
-// Labels on 30-pin DevKits: GPIO 17 = TX2, GPIO 16 = RX2
-HUB75_I2S_CFG::i2s_pins pins = {
-  // Green and blue are swapped from the wiring table: this panel shows them reversed
+// Green and blue are swapped in both sets of pins: this panel shows them reversed.
+// Each board installs only its own file from a release (see release.yml).
+#if CONFIG_IDF_TARGET_ESP32S3
+#define UPDATE_FILE "firmware-s3.bin"
+HUB75_I2S_CFG::i2s_pins pins = {  // the board's own HUB75 connector
+  5, 6, 4,            // R1, G1, B1
+  15, 17, 7,          // R2, G2, B2
+  8, 18, 10, 9, -1,   // A, B, C, D, E (E is 16, unused on 64x32)
+  11, 13, 12          // LAT, OE, CLK
+};
+#else
+#define UPDATE_FILE "firmware.bin"
+HUB75_I2S_CFG::i2s_pins pins = {  // labels on 30-pin DevKits: GPIO 17 = TX2, GPIO 16 = RX2
   25, 27, 26,         // R1, G1, B1
   14, 13, 12,         // R2, G2, B2
   23, 19, 5, 17, -1,  // A, B, C, D, E (E unused on 64x32)
   4, 15, 16           // LAT, OE, CLK
 };
+#endif
 
 MatrixPanel_I2S_DMA *display = nullptr;
 Preferences prefs;
@@ -259,7 +270,7 @@ void installVersion(int version) {
   httpUpdate.onProgress([](int done, int total) {
     if (total > 0) updatePercent = (int64_t)done * 100 / total;
   });
-  String url = "https://github.com/" UPDATE_REPO "/releases/download/v" + String(version) + "/firmware.bin";
+  String url = "https://github.com/" UPDATE_REPO "/releases/download/v" + String(version) + "/" UPDATE_FILE;
   if (httpUpdate.update(client, url) == HTTP_UPDATE_OK) {
     prefs.putInt("trying", version);
     Serial.println("update: installed, restarting");
@@ -454,6 +465,9 @@ void startWebServer() {
 
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(0);  // don't wait for a computer to read the log
+#endif
   Serial.printf("\nled-clock v%d\n", FW_VERSION);
   stateLock = xSemaphoreCreateMutex();
 
