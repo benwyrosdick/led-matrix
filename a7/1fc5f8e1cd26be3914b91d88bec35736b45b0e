@@ -1,0 +1,25 @@
+README.md
+  s_98096af1b34b03::t_43d4ec360df6b9 15-17,21-23,46-47,87,96
+src/main.cpp
+  s_98096af1b34b03::t_88a6036008ac38 27-39,45,273,468-470
+.github/workflows/release.yml
+  s_98096af1b34b03::t_88a6036008ac38 30,33,35
+platformio.ini
+  s_98096af1b34b03::t_88a6036008ac38 1-4,20-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a71fc5f8e1cd26be3914b91d88bec35736b45b0e",
+  "prompts": {},
+  "sessions": {
+    "s_98096af1b34b03": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0b80c58b-c9d5-4fc0-be2d-c4870c3cda0a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
