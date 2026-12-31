@@ -12,11 +12,15 @@ struct League {
   const char *path;      // in ESPN's address
   int periods;           // in regulation
   const char *periodPrefix;  // "Q" for Q1..Q4, "H" for 1H and 2H
+  bool pro;
+  int logos;             // added to team ids in logos.bin, since pro teams reuse the colleges' ids
 };
 const League LEAGUES[] = {
-  {"cfb", "football/college-football", 4, "Q"},
-  {"mbb", "basketball/mens-college-basketball", 2, "H"},
-  {"wbb", "basketball/womens-college-basketball", 4, "Q"},
+  {"cfb", "football/college-football", 4, "Q", false, 0},
+  {"mbb", "basketball/mens-college-basketball", 2, "H", false, 0},
+  {"wbb", "basketball/womens-college-basketball", 4, "Q", false, 0},
+  {"nfl", "football/nfl", 4, "Q", true, 1000000},
+  {"nba", "basketball/nba", 4, "Q", true, 2000000},
 };
 const int LEAGUE_COUNT = sizeof LEAGUES / sizeof LEAGUES[0];
 
@@ -45,6 +49,7 @@ struct Game {
   time_t start = 0;
   bool timeKnown = true;
   bool playoff = false;     // College Football Playoff
+  bool postseason = false;  // for the pros this is the playoffs, but for colleges also the bowls
   GamePhase phase = UPCOMING;
   int period = 0;
   char clock[8] = "";
@@ -58,6 +63,7 @@ struct Game {
   uint32_t fetchedAt = 0;   // millis()
   // Basketball team fouls, counted from the play-by-play
   int awayFouls = 0, homeFouls = 0;
+  int awayLateFouls = 0, homeLateFouls = 0;  // in the last two minutes, NBA only
   int foulPeriod = 0;       // the period they were counted for, 0 if unknown
   uint32_t foulsAt = 0, foulsTriedAt = 0;  // millis()
   int playsPoints = -1;     // both teams' points in the plays read so far, -1 before any
@@ -99,6 +105,9 @@ inline void shortNetwork(char *to, size_t size, const char *name) {
   else if (strcmp(name, "ACC Network") == 0) name = "ACCN";
   else if (strcmp(name, "USA Net") == 0) name = "USA";
   else if (strcmp(name, "Peacock") == 0) name = "PCOCK";
+  else if (strcmp(name, "Prime Video") == 0) name = "PRIME";
+  else if (strcmp(name, "NFL Network") == 0 || strcmp(name, "NFL Net") == 0) name = "NFLN";
+  else if (strcmp(name, "NBA TV") == 0) name = "NBATV";
   if (strlen(name) >= size) name = "";  // too long for the panel
   size_t i = 0;
   for (; name[i]; i++) to[i] = toupper((unsigned char)name[i]);
@@ -107,11 +116,11 @@ inline void shortNetwork(char *to, size_t size, const char *name) {
 
 inline JsonDocument eventFilter() {
   JsonDocument f;
-  f["id"] = f["date"] = true;
+  f["id"] = f["date"] = f["season"]["type"] = true;
   f["status"]["period"] = f["status"]["displayClock"] = true;
   f["status"]["type"]["name"] = f["status"]["type"]["state"] = true;
   JsonObject c = f["competitions"][0].to<JsonObject>();
-  c["timeValid"] = c["broadcasts"][0]["names"] = c["notes"][0]["headline"] = true;
+  c["timeValid"] = c["broadcasts"][0]["names"] = c["broadcasts"][0]["market"] = c["notes"][0]["headline"] = true;
   for (const char *k : {"possession", "down", "distance", "yardLine", "shortDownDistanceText"}) c["situation"][k] = true;
   JsonObject t = c["competitors"][0].to<JsonObject>();
   t["id"] = t["homeAway"] = t["score"] = t["curatedRank"]["current"] = t["records"][0]["summary"] = true;
@@ -127,13 +136,21 @@ inline bool readGame(JsonObjectConst e, Game &g) {
   for (JsonObjectConst note : c["notes"].as<JsonArrayConst>()) {  // like "College Football Playoff Semifinal at the ..."
     if (strncmp(note["headline"] | "", "College Football Playoff", 24) == 0) g.playoff = true;
   }
+  int season = e["season"]["type"] | 0;
+  g.postseason = season == 3 || season == 5;  // 5 is the NBA play-in
   const char *state = e["status"]["type"]["state"] | "pre";
   g.phase = strcmp(state, "in") == 0 ? LIVE : strcmp(state, "post") == 0 ? FINISHED : UPCOMING;
   const char *name = e["status"]["type"]["name"] | "";
   copyText(g.status, sizeof g.status, strncmp(name, "STATUS_", 7) == 0 ? name + 7 : name);
   g.period = e["status"]["period"] | 0;
   copyText(g.clock, sizeof g.clock, e["status"]["displayClock"]);
-  shortNetwork(g.network, sizeof g.network, c["broadcasts"][0]["names"][0]);
+  const char *network = c["broadcasts"][0]["names"][0];
+  for (JsonObjectConst b : c["broadcasts"].as<JsonArrayConst>()) {  // rather than a local channel
+    if (strcmp(b["market"] | "", "national") != 0) continue;
+    network = b["names"][0];
+    break;
+  }
+  shortNetwork(g.network, sizeof g.network, network);
   g.possession = atoi(c["situation"]["possession"] | "0");
   g.down = c["situation"]["down"] | 0;
   g.distance = c["situation"]["distance"] | 0;
@@ -192,8 +209,9 @@ inline bool isPlaying(const Game &g) {
 
 inline bool isBasketball(const Game &g) { return strstr(LEAGUES[g.league].path, "basketball/") != nullptr; }
 
-// Team fouls start over each period, but overtime continues the last one
+// Team fouls start over each period. College overtime continues the last one.
 inline int foulPeriod(const Game &g) {
+  if (LEAGUES[g.league].pro) return g.period;
   int last = LEAGUES[g.league].periods;
   return g.period < last ? g.period : last;
 }
@@ -206,6 +224,12 @@ struct Basket {
   int score;  // the team's, right after it
 };
 
+// Whether a play is a foul that counts towards the bonus
+inline bool isTeamFoul(const Game &g, const char *type) {
+  if (!strstr(type, "Foul")) return false;
+  return !LEAGUES[g.league].pro || !(strstr(type, "Offensive") || strstr(type, "Technical") || strstr(type, "Double"));
+}
+
 // Counts both teams' fouls this period from a game summary, and adds the
 // baskets since the last time. Returns false, and leaves the game alone, if
 // there is no play-by-play or it was cut short.
@@ -213,10 +237,11 @@ template <typename Reader>
 bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
   JsonDocument filter;
   filter["period"]["number"] = filter["type"]["text"] = filter["team"]["id"] = true;
+  filter["clock"]["displayValue"] = true;
   filter["scoringPlay"] = filter["scoreValue"] = filter["awayScore"] = filter["homeScore"] = true;
   std::vector<Basket> made;
   int points = std::max(0, g.playsPoints);
-  int away = 0, home = 0, period = foulPeriod(g);
+  int away = 0, home = 0, awayLate = 0, homeLate = 0, period = foulPeriod(g);
   for (bool found = false; !found;) {  // video clips have a short "plays" list too
     if (!skipPast(in, "\"plays\":[")) return false;
     for (;;) {
@@ -248,13 +273,17 @@ bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
       }
       Game at = g;
       at.period = number;
-      if (foulPeriod(at) != period || !strstr(play["type"]["text"] | "", "Foul")) continue;
-      if (team == g.away.id) away++;
-      if (team == g.home.id) home++;
+      if (foulPeriod(at) != period || !isTeamFoul(g, play["type"]["text"] | "")) continue;
+      const char *clock = play["clock"]["displayValue"] | "12:00";  // under a minute it's like "24.6"
+      bool late = !strchr(clock, ':') || atoi(clock) < 2 || strcmp(clock, "2:00") == 0;
+      if (team == g.away.id) away++, awayLate += late;
+      if (team == g.home.id) home++, homeLate += late;
     }
   }
   g.awayFouls = away;
   g.homeFouls = home;
+  g.awayLateFouls = awayLate;
+  g.homeLateFouls = homeLate;
   g.foulPeriod = period;
   g.playsPoints = g.phase == FINISHED ? std::max(points, g.away.score + g.home.score) : points;
   baskets.insert(baskets.end(), made.begin(), made.end());
@@ -263,7 +292,13 @@ bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
 
 // What a team gets for its opponent's fouls: men shoot one-and-one from the
 // 7th in a half and two from the 10th, women shoot two from the 5th in a quarter.
-inline const char *bonusText(const Game &g, int opponentFouls) {
+// The NBA is the same, but from the 4th in overtime, or the 2nd in the last two minutes.
+inline const char *bonusText(const Game &g, bool home) {
+  int opponentFouls = home ? g.awayFouls : g.homeFouls;
+  if (LEAGUES[g.league].pro) {
+    int late = home ? g.awayLateFouls : g.homeLateFouls;
+    return opponentFouls >= (g.period > LEAGUES[g.league].periods ? 4 : 5) || late >= 2 ? "BONUS" : "";
+  }
   if (LEAGUES[g.league].periods == 4) return opponentFouls >= 5 ? "BONUS" : "";
   return opponentFouls >= 10 ? "BONUS+" : opponentFouls >= 7 ? "BONUS" : "";
 }

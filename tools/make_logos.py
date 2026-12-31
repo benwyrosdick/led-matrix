@@ -2,7 +2,8 @@
 
 Run this after make_teams.py. Needs Pillow: python3 tools/make_logos.py
 
-Each logo is 26x18 pixels with 16 colors: the team id (4 bytes), the colors as
+Each logo is 26x18 pixels with 16 colors: the team id (4 bytes, plus
+PROS below for pro teams), the colors as
 RGB565 (32 bytes, the first is black), then two pixels per byte (234 bytes).
 All numbers are little-endian, and the logos are sorted by team id.
 """
@@ -17,13 +18,14 @@ from urllib.request import urlopen
 from PIL import Image
 
 WIDTH, HEIGHT = 26, 18  # must match LOGO_W and LOGO_H in src/face.h
+PROS = {"nfl": 1000000, "nba": 2000000}  # added to the ids; must match LEAGUES in src/sports.h
 ROOT = Path(__file__).parent.parent
 
 
-def download(team):
+def download(path):
     for folder in ("500-dark", "500"):  # the first is drawn for dark backgrounds
         try:
-            return urlopen(f"https://a.espncdn.com/i/teamlogos/ncaa/{folder}/{team}.png", timeout=60).read()
+            return urlopen(f"https://a.espncdn.com/i/teamlogos/{path.replace('/', f'/{folder}/')}.png", timeout=60).read()
         except HTTPError as e:
             if e.code not in (403, 404):
                 raise
@@ -53,11 +55,15 @@ def encode(team, image):
 
 
 if __name__ == "__main__":
-    leagues = json.loads((ROOT / "web" / "teams.json").read_text()).values()
-    names = {t[0]: t[1] for league in leagues for t in league["teams"]}
+    names, paths = {}, {}
+    for key, league in json.loads((ROOT / "web" / "teams.json").read_text()).items():
+        for id, name, abbr, _ in league["teams"]:
+            team = PROS.get(key, 0) + id
+            names[team] = name
+            paths[team] = f"{key}/{abbr.lower()}" if key in PROS else f"ncaa/{id}"
     teams = sorted(names)
     with ThreadPoolExecutor(12) as pool:
-        pngs = list(pool.map(download, teams))
+        pngs = list(pool.map(download, [paths[t] for t in teams]))
     out = b"".join(encode(team, shrink(png)) for team, png in zip(teams, pngs) if png)
     (ROOT / "src" / "logos.bin").write_bytes(out)
     print(len(out) // 270, "logos,", len(out), "bytes; no logo for:", [names[t] for t, p in zip(teams, pngs) if not p])

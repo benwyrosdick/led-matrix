@@ -117,9 +117,9 @@ bool isFollowed(const Game &g, const Settings &s) {
   for (int i = 0; i < s.followCount; i++) {
     const Follow &f = s.follows[i];
     if (f.league != g.league || f.group != g.group) continue;
-    if (f.kind == Follow::CONFERENCE) return true;  // the download is only that conference
+    if (f.kind == Follow::CONFERENCE) return true;  // the download is only that conference, or the whole league
     if (f.kind == Follow::TOP25 && (g.home.rank || g.away.rank)) return true;
-    if (f.kind == Follow::PLAYOFF && g.playoff) return true;
+    if (f.kind == Follow::PLAYOFF && (LEAGUES[g.league].pro ? g.postseason : g.playoff)) return true;
     if (f.kind == Follow::TEAM && (g.home.id == f.id || g.away.id == f.id)) return true;
   }
   return false;
@@ -143,6 +143,8 @@ void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
       if (o.id != g.id) continue;
       g.awayFouls = o.awayFouls;
       g.homeFouls = o.homeFouls;
+      g.awayLateFouls = o.awayLateFouls;
+      g.homeLateFouls = o.homeLateFouls;
       g.foulPeriod = o.foulPeriod;
       g.foulsAt = o.foulsAt;
       g.foulsTriedAt = o.foulsTriedAt;
@@ -484,9 +486,10 @@ extern const uint8_t logosEnd[] asm("_binary_src_logos_bin_end");
 const int LOGO_W = 26, LOGO_H = 18;
 const int LOGO_BYTES = 4 + 32 + LOGO_W * LOGO_H / 2;
 
-void drawLogo(int x, int y, const Team &team) {
+void drawLogo(int x, int y, int league, const Team &team) {
+  int id = LEAGUES[league].logos + team.id;
   for (const uint8_t *logo = logosStart; logo + LOGO_BYTES <= logosEnd; logo += LOGO_BYTES) {
-    if ((logo[0] | logo[1] << 8 | logo[2] << 16 | logo[3] << 24) != team.id) continue;
+    if ((logo[0] | logo[1] << 8 | logo[2] << 16 | logo[3] << 24) != id) continue;
     for (int i = 0; i < LOGO_W * LOGO_H; i++) {
       int color = i % 2 ? logo[36 + i / 2] & 15 : logo[36 + i / 2] >> 4;
       canvas.drawPixel(x + i % LOGO_W, y + i / LOGO_W, logo[4 + color * 2] | logo[5 + color * 2] << 8);
@@ -548,7 +551,7 @@ void drawUpcoming(const Game &g, bool hour24) {
   for (int i = 0; i < 2; i++) {
     const Team &team = *teams[i];
     int middle = i ? 50 : 13;
-    drawLogo(i ? 38 : 0, 0, team);
+    drawLogo(i ? 38 : 0, 0, g.league, team);
     char rank[4] = "";
     if (team.rank) snprintf(rank, sizeof rank, "%d", team.rank);
     int nameWidth = strlen(team.abbr) * 6 - 1;
@@ -723,7 +726,7 @@ void drawBasketball(const Game &g) {
     auto outer = [&](int width) { return i ? std::min(left(width) + 1, 64 - width) : std::max(left(width) - 1, 0); };  // leaves room for the channel
     snprintf(buf, sizeof buf, "%d FLS", i ? g.homeFouls : g.awayFouls);
     drawLabel(outer(tinyWidth(buf)), 26, buf, white);
-    const char *bonus = bonusText(g, i ? g.awayFouls : g.homeFouls);
+    const char *bonus = bonusText(g, i);
     drawLabel(outer(tinyWidth(bonus)), 19, bonus, rgb(255, 90, 0));
   }
 
@@ -738,7 +741,7 @@ void drawBasketball(const Game &g) {
   }
   // Five letters only just fit, and not beside BONUS+, so then they go a row lower
   int letters = strlen(g.network);
-  bool wideBonus = fouls && (strlen(bonusText(g, g.awayFouls)) > 5 || strlen(bonusText(g, g.homeFouls)) > 5);
+  bool wideBonus = fouls && (strlen(bonusText(g, false)) > 5 || strlen(bonusText(g, true)) > 5);
   if (letters <= 5) drawLabel(32 - tinyWidth(g.network) / 2, letters == 5 && wideBonus ? 26 : 19, g.network, rgb(0, 160, 255));
 }
 
@@ -869,7 +872,7 @@ void drawShot(const Team &team, Celebration::Kind kind, float done, uint32_t ms)
 }
 
 // What was scored, over the team's logo and new score
-void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) {
+void drawScored(int league, const Team &team, const char *text, bool confetti, uint32_t ms) {
   uint16_t color = textColor(team), white = rgb(255, 255, 255), yellow = rgb(255, 220, 0);
   for (int i = 0; confetti && i < 26; i++) {
     int y = (int)(i * 23 + ms / (28 + i % 4 * 9)) % 38 - 3;
@@ -885,7 +888,7 @@ void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) 
   canvas.print(typed);
   char score[8];
   snprintf(score, sizeof score, "%d", team.score);
-  drawLogo(strlen(score) > 2 ? 1 : 4, 12, team);
+  drawLogo(strlen(score) > 2 ? 1 : 4, 12, league, team);
   int width = 12 * (int)strlen(score) - 2;
   canvas.fillRect(46 - width / 2 - 1, 13, width + 2, 16, 0);
   canvas.setTextSize(2);
@@ -903,7 +906,7 @@ bool drawCelebration(const Celebration &c, uint32_t ms) {
   char text[24];
   if (c.count > 1) snprintf(text, sizeof text, "%d FT GOOD", c.count);
   else copyText(text, sizeof text, style.text);
-  if (ms >= style.action) drawScored(c.team, text, c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::THREE_POINTER, ms - style.action);
+  if (ms >= style.action) drawScored(c.league, c.team, text, c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::THREE_POINTER, ms - style.action);
   else if (c.isBasket()) drawShot(c.team, c.kind, done, ms);
   else if (c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::TWO_POINTS) drawRun(c.team, done, ms);
   else drawKick(c.kind == Celebration::FIELD_GOAL, done, ms);

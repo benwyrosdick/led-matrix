@@ -92,7 +92,7 @@
       <h2>Sports</h2>
       <p class="dim" id="noTeams">Add the teams, conferences, rankings or playoff you want to see.</p>
       <ul id="follows"></ul>
-      <input type="search" id="teamQuery" placeholder="Try Auburn, SEC football or top 25" aria-label="Find a team, conference or ranking" autocomplete="off">
+      <input type="search" id="teamQuery" placeholder="Try Auburn, SEC football or NFL" aria-label="Find a team, conference or ranking" autocomplete="off">
       <div id="teamResults" aria-live="polite"></div>
       <div class="row"><label for="gameSeconds">Time per game</label>
         <select id="gameSeconds" data-key="gameSeconds"><option value="5">5 seconds</option><option value="8">8 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option></select></div>
@@ -240,7 +240,7 @@ $('search').addEventListener('submit', async event => {
 });
 
 // Sports: LEAGUE_NAMES keys match LEAGUES in src/sports.h
-const LEAGUE_NAMES = { cfb: 'College football', mbb: "Men's college basketball", wbb: "Women's college basketball" };
+const LEAGUE_NAMES = { cfb: 'College football', mbb: "Men's college basketball", wbb: "Women's college basketball", nfl: 'NFL', nba: 'NBA' };
 const TOP25_GROUP = { cfb: 80, mbb: 0, wbb: 0 };
 const same = (a, b) => ['league', 'kind', 'id', 'group'].every(k => a[k] === b[k]);
 let choices;
@@ -271,8 +271,9 @@ async function loadChoices() {
   const data = await fetch('/teams.json').then(r => r.json());
   const list = [];
   const add = (follow, extra = '') => list.push({ follow, text: `${follow.name} ${extra} ${LEAGUE_NAMES[follow.league]}`.toLowerCase() });
-  for (const league in data) add({ league, kind: 'top25', id: 0, group: TOP25_GROUP[league], name: 'Top 25' });
+  for (const league in TOP25_GROUP) add({ league, kind: 'top25', id: 0, group: TOP25_GROUP[league], name: 'Top 25' });
   add({ league: 'cfb', kind: 'playoff', id: 0, group: TOP25_GROUP.cfb, name: 'College Football Playoff' }, 'cfp');
+  for (const league of ['nfl', 'nba']) add({ league, kind: 'playoff', id: 0, group: 0, name: `${LEAGUE_NAMES[league]} playoffs` });
   for (const league in data) {
     for (const [id, name, short] of data[league].confs) {
       add({ league, kind: 'conf', id, group: id, name: short ? `${name} (${short})` : name });

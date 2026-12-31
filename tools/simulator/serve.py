@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SOUND_RATE = 16000  # as in src/effects.h
 WORK = ROOT / ".pio" / "simulator"
-LEAGUES = {"cfb": 0, "mbb": 1, "wbb": 2}  # positions in LEAGUES in src/sports.h
+LEAGUES = {"cfb": 0, "mbb": 1, "wbb": 2, "nfl": 3, "nba": 4}  # positions in LEAGUES in src/sports.h
 
 WEATHER = {  # name -> (label, WMO weather code, daytime)
     "sun": ("Sunny", 0, 1), "moon": ("Clear night", 0, 0), "partly": ("Partly cloudy", 2, 1),
@@ -48,10 +48,14 @@ def aub(score): return team(2, "AUB", "002b5c", score, 23)
 def msst(score): return team(344, "MSST", "5d1725", score, 7)
 def ala(score): return team(333, "ALA", "9e1b32", score, 9, "12-1")
 def d2(score): return team(999999, "GVSU", "0065a4", score, record="7-3")
+def kc(score): return team(12, "KC", "e31837", score, record="11-4")
+def buf(score): return team(2, "BUF", "00338d", score, record="12-3")
+def bos(score): return team(2, "BOS", "008348", score, record="24-8")
+def okc(score): return team(25, "OKC", "007ac1", score, record="27-5")
 def ill(score): return team(356, "ILL", "ff5f05", score, 1, "12-0")
 
 
-FOULS = {"hoops": (8, 11), "hoopsend": (6, 7), "hoopsot": (9, 10), "hoopshalf": (6, 8), "hoopsdelay": (2, 1), "women": (3, 5)}  # away and home, this period
+FOULS = {"hoops": (8, 11), "hoopsend": (6, 7), "hoopsot": (9, 10), "hoopshalf": (6, 8), "hoopsdelay": (2, 1), "women": (3, 5), "nba": (5, 3), "nbaot": (2, 4)}  # away and home, this period
 
 EXAMPLES = {
     "upcoming": example("Football: upcoming", "cfb", "pre", "SCHEDULED", 0, "0:00", lou(0), aub(0)),
@@ -75,6 +79,15 @@ EXAMPLES = {
     "hoopsend1": example("Basketball: end of quarter", "wbb", "in", "END_PERIOD", 1, "0:00", ala(18), aub(20), network="SEC Network"),
     "hoopsdelay": example("Basketball: delayed", "mbb", "in", "DELAYED", 2, "14:20", ala(100), ill(101), network="FS1"),
     "women": example("Women's basketball: live", "wbb", "in", "IN_PROGRESS", 3, "5:20", ala(48), aub(51), network="SEC Network"),
+    "nflup": example("NFL: upcoming", "nfl", "pre", "SCHEDULED", 0, "0:00", buf(0), kc(0), network="Prime Video"),
+    "nfl": example("NFL: live", "nfl", "in", "IN_PROGRESS", 4, "1:52", buf(24), kc(27),
+                   {"possession": "2", "down": 3, "distance": 6, "yardLine": 44, "shortDownDistanceText": "3rd & 6"}),
+    "nflot": example("NFL: overtime", "nfl", "in", "IN_PROGRESS", 5, "7:31", buf(27), kc(27),
+                     {"possession": "12", "down": 1, "distance": 10, "yardLine": 35, "shortDownDistanceText": "1st & 10"}),
+    "nbaup": example("NBA: upcoming", "nba", "pre", "SCHEDULED", 0, "0:00", bos(0), okc(0), network="NBA TV"),
+    "nba": example("NBA: live", "nba", "in", "IN_PROGRESS", 3, "4:08", bos(88), okc(91), network="ESPN"),
+    "nbaot": example("NBA: overtime", "nba", "in", "IN_PROGRESS", 5, "2:15", bos(118), okc(121), network="NBA TV"),
+    "nbafinal": example("NBA: final", "nba", "post", "FINAL", 4, "0.0", bos(112), okc(121)),
 }
 
 

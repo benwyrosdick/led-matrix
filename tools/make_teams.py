@@ -12,6 +12,10 @@ LEAGUES = {  # key -> (ESPN path, divisions); keys match LEAGUES in src/sports.h
     "mbb": ("basketball/mens-college-basketball", [50]),
     "wbb": ("basketball/womens-college-basketball", [50]),
 }
+PROS = {  # key -> (ESPN path, conferences by ESPN's group id). Group 0 is every game.
+    "nfl": ("football/nfl", [[0, "All NFL games", ""], [8, "American Football Conference", "AFC"], [7, "National Football Conference", "NFC"]]),
+    "nba": ("basketball/nba", [[0, "All NBA games", ""], [5, "Eastern Conference", "East"], [6, "Western Conference", "West"]]),
+}
 SHORT = {
     "Southeastern Conference": "SEC", "Atlantic Coast Conference": "ACC", "Big Ten Conference": "B1G",
     "Conference USA": "CUSA", "Mid-American Conference": "MAC", "Mountain West Conference": "MWC",
@@ -46,6 +50,10 @@ with ThreadPoolExecutor() as pool:
             for e in entries(conf):
                 t = e["team"]
                 league["teams"].append([int(t["id"]), t["displayName"], t.get("abbreviation", ""), int(conf["id"])])
+for key, (path, confs) in PROS.items():
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{path}/teams?limit=100"
+    teams = json.load(urlopen(url, timeout=60))["sports"][0]["leagues"][0]["teams"]
+    out[key] = {"confs": confs, "teams": [[int(t["team"]["id"]), t["team"]["displayName"], t["team"]["abbreviation"], 0] for t in teams]}
 for league in out.values():
     league["teams"].sort(key=lambda t: t[1])
 path = Path(__file__).parent.parent / "web" / "teams.json"

@@ -6,7 +6,7 @@ A WiFi clock and weather display for a 64x32 HUB75 RGB LED panel, driven by an E
 
 - Time from the internet, with automatic daylight saving
 - Current weather, high and low, sunrise and sunset from [Open-Meteo](https://open-meteo.com) (no API key needed)
-- College football and basketball scores for the teams, conferences and top 25s you follow
+- NFL, NBA, and college football and basketball scores for the teams, conferences and top 25s you follow
 - Settings page with a live view of the panel at `http://led-clock.local`
 - Updates over WiFi, returning to the previous version if a new one crashes or can't get online
 
@@ -63,13 +63,13 @@ There is no password, so anyone on your network can change these settings.
 
 ## Sports mode
 
-Set **Mode** to **Sports scores** and add what you follow: a team, a conference, a top 25 or the College Football Playoff. College football and men's and women's college basketball are supported.
+Set **Mode** to **Sports scores** and add what you follow: a team, a conference, a top 25, a playoff, or every NFL or NBA game. The NFL, the NBA, college football, and men's and women's college basketball are supported.
 
 When there are games that day, the panel takes turns showing them, with live games first:
 
 - **Upcoming:** both teams' logos, names and rankings, with the day, start time and TV network
 - **Live football:** score, possession, quarter, time left, and down and distance, above a field showing where the ball is and which way the offense is going. The yellow mark on the field is the line to gain.
-- **Live basketball:** a team on each side with its score, name and fouls this period (`FLS`), and the game clock, period and TV network in the middle. `BONUS` appears above the fouls of the team that shoots free throws because of the other team's fouls. In men's games it means one-and-one, and `BONUS+` means two shots.
+- **Live basketball:** a team on each side with its score, name and fouls this period (`FLS`), and the game clock, period and TV network in the middle. `BONUS` appears above the fouls of the team that shoots free throws because of the other team's fouls. In men's games it means one-and-one, and `BONUS+` means two shots. In women's and NBA games, `BONUS` means two shots.
 - **Final:** the score, with the losing team dimmed
 
 Touchdowns, extra points, two-point conversions and field goals in the games you follow play a short animation, then the panel shows that game. It interrupts whatever is on the panel, whichever team scored.
