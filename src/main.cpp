@@ -327,6 +327,15 @@ void present() {
   display->flipDMABuffer();
 }
 
+void applyBrightness() {
+  static int applied = -1;
+  time_t now = time(nullptr);
+  tm t;
+  localtime_r(&now, &t);
+  int wanted = panelBrightness(t);
+  if (wanted != applied) display->setBrightness8(applied = wanted);
+}
+
 void loadSettings() {
   JsonDocument doc;
   Settings loaded;
@@ -404,7 +413,7 @@ void handleSave() {
     setenv("TZ", changed.tz.c_str(), 1);
     tzset();
   }
-  display->setBrightness8(changed.brightness);
+  previewDimming(settings, changed);
   xSemaphoreTake(stateLock, portMAX_DELAY);
   settings = changed;
   if (newWeather) {
@@ -455,7 +464,7 @@ void setup() {
   }
   prefs.begin("clock");
   loadSettings();
-  display->setBrightness8(settings.brightness);
+  applyBrightness();
   canvas.setTextWrap(false);
 
   char version[12] = "dev build";
@@ -521,6 +530,7 @@ void loop() {
     last = now;
     tm t;
     localtime_r(&now, &t);
+    applyBrightness();
     animating = drawScreen(t, now);
   }
   delay(20);

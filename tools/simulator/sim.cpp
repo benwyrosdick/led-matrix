@@ -66,6 +66,7 @@ int main() {
         reply(false, error);
         continue;
       }
+      previewDimming(settings, changed);
       settings = changed;
       applyTimezone();
       JsonDocument all;
@@ -88,6 +89,12 @@ int main() {
       char text[20];
       strftime(text, sizeof text, "%Y-%m-%dT%H:%M", localtime_r(&now, &t));
       reply(true, text);
+    } else if (command == "brightness") {  // brightness <now>: the panel's, 0-255
+      long long seconds;
+      in >> seconds;
+      time_t now = seconds;
+      tm t;
+      reply(true, std::to_string(panelBrightness(*localtime_r(&now, &t))));
     } else if (command == "weatherurl") {
       reply(true, weatherUrl(settings));
     } else if (command == "weather") {  // weather <file>, or nothing for none

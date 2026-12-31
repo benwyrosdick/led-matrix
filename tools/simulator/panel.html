@@ -3,6 +3,7 @@
   <div class="row"><label for="simGames">Games</label><select id="simGames" style="max-width:62%"></select></div>
   <div class="row"><label for="simWeather">Weather</label><select id="simWeather"></select></div>
   <div class="row"><label for="simTime">Date and time</label><input type="datetime-local" id="simTime" style="font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:0"></div>
+  <div class="row"><span>Panel brightness</span><span id="simBrightness"></span></div>
   <div class="row"><span class="dim" id="simNote" aria-live="polite"></span><button type="button" id="simNow">Use real time</button></div>
 </section>
 <script>
@@ -17,6 +18,7 @@
     }
     if (document.activeElement !== $('simTime')) $('simTime').value = s.time;
     $('simNow').hidden = !s.shifted;
+    $('simBrightness').textContent = `${s.brightness} of 255`;
     $('simNote').textContent = s.note;
   }
   $('simGames').onchange = e => sim({ games: e.target.value });

@@ -49,6 +49,8 @@ Open `http://led-clock.local` on the same network. If that name doesn't work, us
 
 You can set the location and time zone, 12 or 24-hour time, temperature unit, which weather details to show, sports, and brightness. Changes save immediately.
 
+**Dim after sunset** lowers the brightness from sunset to sunrise at your location. Set **Night brightness** as a percentage of the normal brightness.
+
 There is no password, so anyone on your network can change these settings.
 
 ## Sports mode
@@ -98,7 +100,7 @@ pio pkg install                      # once, to download the libraries
 python3 tools/simulator/serve.py     # then open http://localhost:8032
 ```
 
-This runs the clock's own drawing, scoreboard and settings code behind the real settings page. Extra controls let you show example games for every situation, play the scoring animations, choose the weather, and change the date and time. Setting a past date replays that day's real scores. It needs Python 3 and `g++`.
+This runs the clock's own drawing, scoreboard and settings code behind the real settings page. Extra controls let you show example games for every situation, play the scoring animations, choose the weather, and change the date and time. It shows the panel's brightness as a number, since the picture doesn't get dimmer. Setting a past date replays that day's real scores. It needs Python 3 and `g++`.
 
 It doesn't simulate the ESP32 itself, so WiFi, updates, memory limits and the panel's wiring and colors still need checking on the clock.
 

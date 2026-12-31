@@ -182,6 +182,32 @@ void sortGames(std::vector<Game> &list) {
   });
 }
 
+// After a change to the dimming, show it for a moment so it can be judged by day
+uint32_t dimPreviewAt = 0;  // millis(), 0 for never
+void previewDimming(const Settings &before, const Settings &after) {
+  if (!after.dimAtNight) dimPreviewAt = 0;
+  else if (!before.dimAtNight || before.nightBrightness != after.nightBrightness) dimPreviewAt = millis();
+}
+
+// How bright the panel should be now, 0-255. Old weather is fine here, since
+// sunset barely moves from day to day. Without any, it isn't dimmed.
+int panelBrightness(const tm &t) {
+  xSemaphoreTake(stateLock, portMAX_DELAY);
+  Weather w = weather;
+  int full = settings.brightness, percent = settings.nightBrightness;
+  bool dim = settings.dimAtNight;
+  xSemaphoreGive(stateLock);
+  if (!dim) return full;
+  int minute = t.tm_hour * 60 + t.tm_min;
+  bool night = false;
+  if (w.valid && w.sunrise >= 0 && w.sunset >= 0) {
+    night = w.sunrise < w.sunset ? minute < w.sunrise || minute >= w.sunset
+                                 : minute >= w.sunset && minute < w.sunrise;  // sunset after midnight
+  }
+  bool preview = dimPreviewAt && millis() - dimPreviewAt < 5000;
+  return night || preview ? std::max(1, full * percent / 100) : full;
+}
+
 void drawCloud(int x, int y, uint16_t c) {
   canvas.fillCircle(x + 3, y + 5, 2, c);
   canvas.fillCircle(x + 6, y + 3, 3, c);

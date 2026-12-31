@@ -39,6 +39,8 @@ struct Settings {
   Follow follows[MAX_FOLLOWS];
   int followCount = 0;
   int brightness = 40;  // 0-255
+  bool dimAtNight = false;   // from sunset to sunrise
+  int nightBrightness = 30;  // percent of brightness
 
   void toJson(JsonObject o) const {
     o["place"] = place.c_str();
@@ -68,6 +70,8 @@ struct Settings {
       f["name"] = follows[i].name;
     }
     o["brightness"] = brightness;
+    o["dimAtNight"] = dimAtNight;
+    o["nightBrightness"] = nightBrightness;
   }
 
   // Applies the keys that are present. Returns an error message, or nullptr if
@@ -111,10 +115,13 @@ struct Settings {
       }
     }
     if (o["brightness"].is<int>()) brightness = o["brightness"];
+    if (o["dimAtNight"].is<bool>()) dimAtNight = o["dimAtNight"];
+    if (o["nightBrightness"].is<int>()) nightBrightness = o["nightBrightness"];
     if (place.isEmpty() || place.length() > 120) return "invalid place";
     if (tz.length() < 4 || tz.length() > 60) return "invalid time zone";
     if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180)) return "invalid coordinates";
     if (brightness < 5 || brightness > 255) return "brightness must be 5 to 255";
+    if (nightBrightness < 10 || nightBrightness > 90) return "night brightness must be 10 to 90";
     return nullptr;
   }
 };

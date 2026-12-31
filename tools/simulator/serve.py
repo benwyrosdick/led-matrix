@@ -234,7 +234,8 @@ class Simulator:
             time.sleep(0.3)
 
     def state(self):
-        return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0, "note": self.note,
+        return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0,
+                "brightness": int(self.run(f"brightness {self.now()}")[1]), "note": self.note,
                 "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING).items()],
                 "weatherOptions": [["real", "Real weather"]] + [[k, v[0]] for k, v in WEATHER.items()]}
 
