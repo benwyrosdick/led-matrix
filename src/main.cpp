@@ -13,6 +13,9 @@
 #include <time.h>
 #include <vector>
 #include "face.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "sound.h"
+#endif
 #if __has_include("secrets.h")
 #include "secrets.h"  // local builds only; released firmware uses the saved details
 #endif
@@ -362,6 +365,9 @@ void loadSettings() {
 void sendSettings() {
   JsonDocument doc;
   doc["version"] = FW_VERSION;
+#if CONFIG_IDF_TARGET_ESP32S3
+  doc["speaker"] = true;
+#endif
   settings.toJson(doc["settings"].to<JsonObject>());
   String out;
   serializeJson(doc, out);
@@ -441,6 +447,26 @@ void handleSave() {
   sendSettings();
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+void startScoreSound(Celebration::Kind kind, int volume) {
+  const char *error = playSound(kind, volume);
+  Serial.printf("sound: %s\n", error ? error : CELEBRATION_STYLES[kind].text);
+}
+
+void handleTestSound() {
+  if (!requireJson()) return;
+  JsonDocument doc;
+  deserializeJson(doc, server.arg("plain"));
+  int kind = doc["kind"] | -1;  // a Celebration::Kind
+  if (kind < 0 || kind >= CELEBRATION_KINDS) return server.send(400, "text/plain", "unknown sound");
+  const char *error = playSound((Celebration::Kind)kind, settings.volume);
+  if (error) server.send(500, "text/plain", error);
+  else server.send(200, "application/json", "{}");
+}
+#else
+void startScoreSound(Celebration::Kind, int) {}
+#endif
+
 void startWebServer() {
   if (MDNS.begin("led-clock")) MDNS.addService("http", "tcp", 80);
   static const char *headers[] = {"Content-Type"};
@@ -459,6 +485,9 @@ void startWebServer() {
   server.on("/api/settings", HTTP_POST, handleSave);
   server.on("/api/update", HTTP_GET, sendUpdateStatus);
   server.on("/api/update", HTTP_POST, handleUpdateRequest);
+#if CONFIG_IDF_TARGET_ESP32S3
+  server.on("/api/sound", HTTP_POST, handleTestSound);
+#endif
   server.begin();
   Serial.printf("settings: http://led-clock.local or http://%s\n", WiFi.localIP().toString().c_str());
 }

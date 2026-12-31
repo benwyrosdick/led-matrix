@@ -5,6 +5,7 @@
 #include <iterator>
 #include <sstream>
 #include <utility>
+#include "effects.h"
 #include "face.h"
 
 // The team logos, which PlatformIO embeds in the firmware
@@ -18,6 +19,11 @@ _binary_src_logos_bin_end:
 )");
 
 void present() {}
+
+std::string soundsStarted;  // for the browser to play
+void startScoreSound(Celebration::Kind kind, int volume) {
+  soundsStarted += std::to_string(kind) + " " + std::to_string(volume) + "\n";
+}
 
 struct FileReader {
   std::string data;
@@ -95,6 +101,21 @@ int main() {
       time_t now = seconds;
       tm t;
       reply(true, std::to_string(panelBrightness(*localtime_r(&now, &t))));
+    } else if (command == "sounds") {  // a "kind volume" line for each sound started since last asked
+      reply(true, std::exchange(soundsStarted, ""));
+    } else if (command == "sound") {  // sound <kind>: its 16-bit samples
+      int kind = -1;
+      in >> kind;
+      std::string out;
+      bool ok = kind >= 0 && kind < CELEBRATION_KINDS;
+      if (ok) {
+        ScoreSound sound((Celebration::Kind)kind);
+        while (!sound.done()) {
+          int16_t sample = sound.next() * 20000;  // as in sound.h
+          out.append((const char *)&sample, 2);
+        }
+      }
+      reply(ok, ok ? out : "unknown sound");
     } else if (command == "weatherurl") {
       reply(true, weatherUrl(settings));
     } else if (command == "weather") {  // weather <file>, or nothing for none

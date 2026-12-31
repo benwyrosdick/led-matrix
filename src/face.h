@@ -27,12 +27,27 @@ struct Celebration {
   enum Kind { TOUCHDOWN, EXTRA_POINT, TWO_POINTS, FIELD_GOAL, FREE_THROW, TWO_POINTER, THREE_POINTER };
   Kind kind;
   uint32_t game;
+  int league;
   Team team;  // with its score right after this
   int count = 1;  // free throws in a row
   uint32_t at = 0;  // millis()
 
   bool isBasket() const { return kind >= FREE_THROW; }
 };
+
+// Its words, and when the points go up and it ends, in ms
+struct CelebrationStyle { const char *text; uint32_t action, total; };
+const CelebrationStyle CELEBRATION_STYLES[] = {  // in the order of Celebration::Kind
+  {"TOUCHDOWN", 1700, 5000},
+  {"PAT GOOD", 1000, 2800},
+  {"2 POINTS", 1000, 2800},
+  {"FIELD GOAL", 1500, 4200},
+  {"FREE THROW", 900, 2300},
+  {"2 POINTS", 900, 2300},
+  {"3 POINTER", 1300, 3400},
+};
+const int CELEBRATION_KINDS = sizeof CELEBRATION_STYLES / sizeof CELEBRATION_STYLES[0];
+const float SHOT_ARRIVES = 0.78f;  // when the ball reaches the rim, as a part of the action
 
 struct Weather {
   bool valid = false;
@@ -44,6 +59,7 @@ struct Weather {
 
 GFXcanvas16 canvas(64, 32);  // everything is drawn here first, so the settings page can show it too
 void present();              // then this puts it on the panel
+void startScoreSound(Celebration::Kind kind, int volume);  // does nothing without a speaker
 
 // Shared between the main loop and networkTask, guarded by stateLock
 SemaphoreHandle_t stateLock;
@@ -153,7 +169,7 @@ void findScores(const std::vector<Game> &old, std::vector<Game> &list, std::vect
         if (points <= 0 || team.score <= best) continue;
         auto add = [&](Celebration::Kind kind, int score) {
           if (!recent || out.size() >= 24) return;
-          out.push_back({kind, g.id, team});
+          out.push_back({kind, g.id, g.league, team});
           out.back().team.score = score;
         };
         bool afterTouchdown = g.touchdownBy == team.id;
@@ -181,7 +197,7 @@ void addBaskets(const Game &g, const std::vector<Basket> &baskets, std::vector<C
     if (std::count_if(out.begin(), out.end(), mine) >= BASKETS_PER_GAME) out.erase(std::find_if(out.begin(), out.end(), mine));
     if (out.size() >= 16) return;
     static const Celebration::Kind KINDS[] = {Celebration::FREE_THROW, Celebration::TWO_POINTER, Celebration::THREE_POINTER};
-    out.push_back({KINDS[b.value - 1], g.id, b.home ? g.home : g.away, b.count, (uint32_t)millis()});
+    out.push_back({KINDS[b.value - 1], g.id, g.league, b.home ? g.home : g.away, b.count, (uint32_t)millis()});
     out.back().team.score = b.score;
   }
 }
@@ -808,7 +824,7 @@ void drawShot(const Team &team, Celebration::Kind kind, float done, uint32_t ms)
   canvas.fillRect(from + (three ? 6 : 5), floor, 2, 4, three || free ? white : rgb(120, 65, 20));  // three-point or free throw line
 
   // The ball goes up from the hands, over the rim and down through the net
-  const float RELEASE = 0.2f, ARRIVE = 0.78f;
+  const float RELEASE = 0.2f, ARRIVE = SHOT_ARRIVES;
   const int handX = from + 4, handY = floor - 14, hoopX = 53;
   int jump = free ? 0 : lroundf(3 * std::max(0.0f, 1 - fabsf(done - RELEASE) / RELEASE));
   float x = handX, y = handY - jump;
@@ -880,17 +896,7 @@ void drawScored(const Team &team, const char *text, bool confetti, uint32_t ms) 
 
 // Draws the moment ms after the start. Returns false once it is over.
 bool drawCelebration(const Celebration &c, uint32_t ms) {
-  struct Style { const char *text; uint32_t action, total; };
-  static const Style STYLES[] = {  // in the order of Celebration::Kind
-    {"TOUCHDOWN", 1700, 5000},
-    {"PAT GOOD", 1000, 2800},
-    {"2 POINTS", 1000, 2800},
-    {"FIELD GOAL", 1500, 4200},
-    {"FREE THROW", 900, 2300},
-    {"2 POINTS", 900, 2300},
-    {"3 POINTER", 1300, 3400},
-  };
-  const Style &style = STYLES[c.kind];
+  const CelebrationStyle &style = CELEBRATION_STYLES[c.kind];
   if (ms >= style.total) return false;
   canvas.fillScreen(0);
   float done = (float)ms / style.action;
@@ -904,6 +910,16 @@ bool drawCelebration(const Celebration &c, uint32_t ms) {
   return true;
 }
 
+// Whether a score gets a sound as well. Call with stateLock held.
+bool wantsSound(const Celebration &c, const tm &t) {
+  if (!settings.sounds) return false;
+  if (settings.quietAtNight && (t.tm_hour >= 22 || t.tm_hour < 7)) return false;
+  if (settings.soundsForAll) return true;
+  return std::any_of(settings.follows, settings.follows + settings.followCount, [&](const Follow &f) {
+    return f.kind == Follow::TEAM && f.league == c.league && f.id == c.team.id;
+  });
+}
+
 // Shows the clock, or in sports mode takes turns between today's games.
 // Returns true during an animation, which needs drawing again right away.
 bool drawScreen(const tm &t, time_t now) {
@@ -915,6 +931,7 @@ bool drawScreen(const tm &t, time_t now) {
   static bool celebrating = false;
   uint32_t scoredGame = 0;  // the game to show after its animation
   while (true) {
+    int soundVolume = 0;  // 0 for no sound
     xSemaphoreTake(stateLock, portMAX_DELAY);
     if (!settings.sports) {
       celebrations.clear();
@@ -930,10 +947,12 @@ bool drawScreen(const tm &t, time_t now) {
         celebrations.erase(next);
         startedAt = ms;
         celebrating = true;
+        if (wantsSound(current, t)) soundVolume = settings.volume;
       }
     }
     xSemaphoreGive(stateLock);
     if (!celebrating) break;
+    if (soundVolume) startScoreSound(current.kind, soundVolume);
     if (drawCelebration(current, millis() - startedAt)) {
       present();
       return true;

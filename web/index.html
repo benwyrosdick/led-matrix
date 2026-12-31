@@ -111,6 +111,20 @@
       </div>
     </section>
 
+    <section id="sound" hidden>
+      <h2>Sound</h2>
+      <div class="row"><label for="sounds">Play sounds for scores</label><input type="checkbox" id="sounds" data-key="sounds"></div>
+      <div class="row"><label for="soundsForAll">Play them for</label>
+        <select id="soundsForAll" data-key="soundsForAll"><option value="false">My teams</option><option value="true">Every score shown</option></select></div>
+      <div class="row"><label for="quietAtNight">Quiet from 10 PM to 7 AM</label><input type="checkbox" id="quietAtNight" data-key="quietAtNight"></div>
+      <div class="row"><label for="volume">Volume</label><input type="range" id="volume" data-key="volume" min="5" max="100" step="5"></div>
+      <div class="row"><select id="testKind" aria-label="Sound to test"><!-- values are Celebration::Kind in src/face.h -->
+          <option value="0">Touchdown</option><option value="3">Field goal</option><option value="1">Extra point</option><option value="2">Two-point conversion</option>
+          <option value="6">3-pointer</option><option value="5">2-pointer</option><option value="4">Free throw</option></select>
+        <button type="button" id="testSound">Test sound</button></div>
+      <p class="dim">Sounds play with the scoring animations in sports mode. My teams means teams you added by name, not conferences, the top 25 or the playoff.</p>
+    </section>
+
     <section>
       <h2>Software</h2>
       <div class="row"><span id="version"></span><button type="button" id="check">Check for updates</button></div>
@@ -152,6 +166,7 @@ function show(data) {
     else c.value = String(s[c.dataset.key]);
   }
   $('ampmRow').hidden = s.hour24;
+  $('sound').hidden = !data.speaker;
   $('nightRow').hidden = !s.dimAtNight;
   showNight();
   showFollows(s.follows);
@@ -297,6 +312,17 @@ async function findTeams() {
   }));
 }
 $('teamQuery').addEventListener('input', findTeams);
+
+$('testSound').addEventListener('click', async () => {
+  await queue;  // in case the volume is still being saved
+  try {
+    const r = await fetch('/api/sound', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `{"kind":${$('testKind').value}}`, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(await r.text());
+    say('Playing');
+  } catch (e) {
+    say("Couldn't play it: " + (e instanceof TypeError || e.name === 'TimeoutError' ? 'the clock is not responding' : e.message), true);
+  }
+});
 
 $('check').addEventListener('click', async () => {
   const tell = text => $('update').textContent = text;

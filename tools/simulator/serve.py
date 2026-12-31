@@ -6,11 +6,13 @@ Needs g++ and the libraries PlatformIO downloads (run `pio pkg install` once).
 Changes to web/ show up on reload; restart it after changing anything in src/.
 """
 import argparse
+import io
 import json
 import subprocess
 import sys
 import threading
 import time
+import wave
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +20,7 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+SOUND_RATE = 16000  # as in src/effects.h
 WORK = ROOT / ".pio" / "simulator"
 LEAGUES = {"cfb": 0, "mbb": 1, "wbb": 2}  # positions in LEAGUES in src/sports.h
 
@@ -121,6 +124,7 @@ class Simulator:
         self.process = subprocess.Popen([WORK / "sim"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.games, self.weather, self.shift = "real", "real", 0
         self.real_weather, self.note = None, ""
+        self.sounds, self.new_sound = [], threading.Condition()  # every "kind volume" so far
         self.saved = WORK / "settings.json"
         if self.saved.exists():
             ok, error = self.run("settings " + self.saved.read_text())
@@ -253,9 +257,49 @@ class Simulator:
                 print("Scores failed:", e)
             time.sleep(0.3)
 
+    def frame(self):
+        with self.lock:
+            pixels = self.run(f"frame {self.now()}")[1]
+            started = self.run("sounds")[1].decode().splitlines()
+        if started:
+            self.play(*started)
+        return pixels
+
+    def play(self, *sounds):
+        with self.new_sound:
+            self.sounds += sounds
+            self.new_sound.notify_all()
+
+    def sound_file(self, kind):
+        ok, samples = self.run(f"sound {kind}")
+        if not ok:
+            return None
+        file = io.BytesIO()
+        with wave.open(file, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SOUND_RATE)
+            w.writeframes(samples)
+        return file.getvalue()
+
+    def silent_because(self):
+        """Why a scoring example has no sound, following wantsSound in src/face.h."""
+        s = json.loads(self.settings()[1])
+        if self.games not in SCORING | BASKETS or not s["sports"]:
+            return ""
+        hour = int(self.run(f"local {self.now()}")[1].decode()[11:13])
+        league = "mbb" if self.games in BASKETS else "cfb"
+        if not s["sounds"]:
+            return " To hear it, turn on Play sounds for scores."
+        if s["quietAtNight"] and (hour >= 22 or hour < 7):
+            return " It's silent because of the quiet hours."
+        if not s["soundsForAll"] and not any(f["kind"] == "team" and f["id"] == 2 and f["league"] == league for f in s["follows"]):
+            return " To hear it, add Auburn under Sports or play sounds for every score."
+        return ""
+
     def state(self):
         return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0,
-                "brightness": int(self.run(f"brightness {self.now()}")[1]), "note": self.note,
+                "brightness": int(self.run(f"brightness {self.now()}")[1]), "note": self.note + self.silent_because(),
                 "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING | BASKETS).items()],
                 "weatherOptions": [["real", "Real weather"]] + [[k, v[0]] for k, v in WEATHER.items()]}
 
@@ -285,9 +329,27 @@ class Handler(BaseHTTPRequestHandler):
     def send_settings(self, result):
         ok, body = result
         if ok:
-            self.answer(200, "application/json", b'{"version":0,"settings":' + body + b"}")
+            self.answer(200, "application/json", b'{"version":0,"speaker":true,"settings":' + body + b"}")
         else:
             self.answer(400, "text/plain", body)
+
+    def stream_sounds(self):
+        """Tells the page about each sound as it starts, for as long as it's open."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        sent = len(sim.sounds)
+        try:
+            while True:
+                with sim.new_sound:
+                    sim.new_sound.wait_for(lambda: len(sim.sounds) > sent, timeout=10)
+                    new = sim.sounds[sent:]
+                sent += len(new)
+                self.wfile.write("".join(f"data: {s}\n\n" for s in new).encode() or b":\n\n")
+                self.wfile.flush()
+        except OSError:  # the page was closed
+            pass
 
     def do_GET(self):
         if self.path == "/":
@@ -301,7 +363,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/settings":
             self.send_settings(sim.settings())
         elif self.path == "/api/screen":
-            self.answer(200, "application/octet-stream", sim.run(f"frame {sim.now()}")[1])
+            self.answer(200, "application/octet-stream", sim.frame())
+        elif self.path == "/sim/sounds":
+            self.stream_sounds()
+        elif self.path.startswith("/sim/sound/") and self.path[11:].isdigit() and (sound := sim.sound_file(self.path[11:])):
+            self.answer(200, "audio/wav", sound)
         elif self.path == "/sim":
             self.answer(200, "application/json", json.dumps(sim.state()).encode())
         else:
@@ -311,6 +377,12 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/settings":
             self.send_settings(sim.settings(body))
+        elif self.path == "/api/sound":
+            kind = body.get("kind")
+            if not isinstance(kind, int) or not sim.run(f"sound {kind}")[0]:
+                return self.answer(400, "text/plain", b"unknown sound")
+            sim.play(f"{kind} {json.loads(sim.settings()[1])['volume']}")
+            self.answer(200, "application/json", b"{}")
         elif self.path == "/sim":
             sim.change(body)
             self.answer(200, "application/json", json.dumps(sim.state()).encode())

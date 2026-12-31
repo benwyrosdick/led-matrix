@@ -41,6 +41,11 @@ struct Settings {
   int brightness = 40;  // 0-255
   bool dimAtNight = false;   // from sunset to sunrise
   int nightBrightness = 30;  // percent of brightness
+  // On boards with a speaker
+  bool sounds = false;        // with the scoring animations
+  bool soundsForAll = false;  // else only when a team in follows scores
+  bool quietAtNight = true;   // 10 PM to 7 AM
+  int volume = 60;            // percent
 
   void toJson(JsonObject o) const {
     o["place"] = place.c_str();
@@ -72,6 +77,10 @@ struct Settings {
     o["brightness"] = brightness;
     o["dimAtNight"] = dimAtNight;
     o["nightBrightness"] = nightBrightness;
+    o["sounds"] = sounds;
+    o["soundsForAll"] = soundsForAll;
+    o["quietAtNight"] = quietAtNight;
+    o["volume"] = volume;
   }
 
   // Applies the keys that are present. Returns an error message, or nullptr if
@@ -117,11 +126,16 @@ struct Settings {
     if (o["brightness"].is<int>()) brightness = o["brightness"];
     if (o["dimAtNight"].is<bool>()) dimAtNight = o["dimAtNight"];
     if (o["nightBrightness"].is<int>()) nightBrightness = o["nightBrightness"];
+    if (o["sounds"].is<bool>()) sounds = o["sounds"];
+    if (o["soundsForAll"].is<bool>()) soundsForAll = o["soundsForAll"];
+    if (o["quietAtNight"].is<bool>()) quietAtNight = o["quietAtNight"];
+    if (o["volume"].is<int>()) volume = o["volume"];
     if (place.isEmpty() || place.length() > 120) return "invalid place";
     if (tz.length() < 4 || tz.length() > 60) return "invalid time zone";
     if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180)) return "invalid coordinates";
     if (brightness < 5 || brightness > 255) return "brightness must be 5 to 255";
     if (nightBrightness < 10 || nightBrightness > 90) return "night brightness must be 10 to 90";
+    if (volume < 5 || volume > 100) return "volume must be 5 to 100";
     return nullptr;
   }
 };

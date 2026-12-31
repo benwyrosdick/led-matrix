@@ -4,6 +4,7 @@
   <div class="row"><label for="simWeather">Weather</label><select id="simWeather"></select></div>
   <div class="row"><label for="simTime">Date and time</label><input type="datetime-local" id="simTime" style="font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:0"></div>
   <div class="row"><span>Panel brightness</span><span id="simBrightness"></span></div>
+  <p class="dim" id="simMuted" hidden>Your browser blocked the sound. Click anywhere on the page to allow it.</p>
   <div class="row"><span class="dim" id="simNote" aria-live="polite"></span><button type="button" id="simNow">Use real time</button></div>
 </section>
 <script>
@@ -25,6 +26,26 @@
   $('simWeather').onchange = e => sim({ weather: e.target.value });
   $('simTime').onchange = e => e.target.value && sim({ time: e.target.value });
   $('simNow').onclick = () => { $('simTime').blur(); sim({ time: null }); };
+
+  // Plays the clock's sounds. Browsers don't allow any until the page is clicked.
+  const audio = new AudioContext(), loaded = {};
+  let playing;
+  for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => audio.resume());
+  audio.onstatechange = () => { if (audio.state === 'running') $('simMuted').hidden = true; };
+  new EventSource('/sim/sounds').onmessage = async e => {
+    if (document.hidden) return;
+    if (audio.state !== 'running') return $('simMuted').hidden = false;
+    const [kind, volume] = e.data.split(' ');
+    const sound = await (loaded[kind] ??= fetch('/sim/sound/' + kind).then(r => r.arrayBuffer()).then(b => audio.decodeAudioData(b)));
+    playing?.stop();
+    playing = audio.createBufferSource();
+    playing.buffer = sound;
+    const level = audio.createGain();
+    level.gain.value = 10 ** ((volume - 100) * 0.3 / 20);  // the board's sound chip: 0.3 decibels per percent
+    playing.connect(level).connect(audio.destination);
+    playing.start();
+  };
+
   sim();
   setInterval(() => document.hidden || sim().catch(() => {}), 2000);
 })();
