@@ -5,8 +5,8 @@
 #include <iterator>
 #include <sstream>
 #include <utility>
+#include "controls.h"
 #include "effects.h"
-#include "face.h"
 
 // The team logos, which PlatformIO embeds in the firmware
 asm(R"(
@@ -24,6 +24,17 @@ std::string soundsStarted;  // for the browser to play
 void startScoreSound(Celebration::Kind kind, int volume) {
   soundsStarted += std::to_string(kind) + " " + std::to_string(volume) + "\n";
 }
+
+WheelReader wheel;
+uint8_t wheelKeys = 0;
+void updateWheel(time_t now) {
+  tm t;
+  localtime_r(&now, &t);
+  wheel.update(wheelKeys, millis(), !menuOpen && !screenOff, [&](WheelEvent event) { handleWheel(event, t, now); });
+}
+void startUpdateCheck() {}
+void updateSummary(char *buf, size_t size) { copyText(buf, size, "DEV"); }
+void clockAddress(char *buf, size_t size) { copyText(buf, size, "192.168.1.50"); }
 
 struct FileReader {
   std::string data;
@@ -72,9 +83,7 @@ int main() {
         reply(false, error);
         continue;
       }
-      previewDimming(settings, changed);
-      settings = changed;
-      applyTimezone();
+      applySettings(changed);
       JsonDocument all;
       settings.toJson(all.to<JsonObject>());
       std::string out;
@@ -118,6 +127,8 @@ int main() {
       reply(ok, ok ? out : "unknown sound");
     } else if (command == "weatherurl") {
       reply(true, weatherUrl(settings));
+    } else if (command == "weatherrequest") {  // goes up when the weather is outdated
+      reply(true, std::to_string(weatherRequest));
     } else if (command == "weather") {  // weather <file>, or nothing for none
       std::string path;
       in >> path;
@@ -182,13 +193,22 @@ int main() {
         addBaskets(g, baskets, celebrations);
       }
       reply(ok, "");
+    } else if (command == "wheel") {  // wheel <now> <WheelKeys that are down>
+      long long now;
+      int keys = 0;
+      in >> now >> keys;
+      updateWheel(now);  // accept the keys so far
+      wheelKeys = keys;
+      updateWheel(now);
+      reply(true, "");
     } else if (command == "frame") {  // frame <now>: 64x32 RGB565 pixels
       long long seconds;
       in >> seconds;
       time_t now = seconds;
       tm t;
       localtime_r(&now, &t);
-      drawScreen(t, now);
+      updateWheel(now);
+      showScreen(t, now);
       reply(true, std::string((const char *)canvas.getBuffer(), 64 * 32 * 2));
     } else {
       reply(false, "unknown command");

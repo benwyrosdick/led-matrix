@@ -12,9 +12,10 @@
 #include <algorithm>
 #include <time.h>
 #include <vector>
-#include "face.h"
+#include "controls.h"
 #if CONFIG_IDF_TARGET_ESP32S3
 #include "sound.h"
+#include "wheel.h"
 #endif
 #if __has_include("secrets.h")
 #include "secrets.h"  // local builds only; released firmware uses the saved details
@@ -276,6 +277,7 @@ void installVersion(int version) {
   String url = "https://github.com/" UPDATE_REPO "/releases/download/v" + String(version) + "/" UPDATE_FILE;
   if (httpUpdate.update(client, url) == HTTP_UPDATE_OK) {
     prefs.putInt("trying", version);
+    if (screenOff) prefs.putBool("off", true);  // don't light up after the restart
     Serial.println("update: installed, restarting");
     delay(200);
     ESP.restart();
@@ -340,7 +342,8 @@ void networkTask(void *) {
 
 // Puts the finished image on the panel
 void present() {
-  display->drawRGBBitmap(0, 0, canvas.getBuffer(), canvas.width(), canvas.height());
+  if (screenOff) display->clearScreen();
+  else display->drawRGBBitmap(0, 0, canvas.getBuffer(), canvas.width(), canvas.height());
   display->flipDMABuffer();
 }
 
@@ -394,13 +397,41 @@ void sendUpdateStatus() {
   server.send(200, "application/json", out);
 }
 
-void handleUpdateRequest() {
-  if (!requireJson()) return;
+void startUpdateCheck() {
   if (FW_VERSION > 0 && updateState != UPDATE_CHECKING && updateState != UPDATE_INSTALLING) {
     updateState = UPDATE_CHECKING;
     updateRequested = true;
   }
+}
+
+void handleUpdateRequest() {
+  if (!requireJson()) return;
+  startUpdateCheck();
   sendUpdateStatus();
+}
+
+// For the wheel's menu
+void updateSummary(char *buf, size_t size) {
+  if (FW_VERSION == 0) copyText(buf, size, "DEV");
+  else if (updateState == UPDATE_CHECKING) copyText(buf, size, "CHECKING");
+  else if (updateState == UPDATE_FAILED) copyText(buf, size, "FAILED");
+  else if (updateState == UPDATE_SKIPPED) copyText(buf, size, "SKIPPED");
+  else snprintf(buf, size, updateState == UPDATE_CURRENT ? "V%d OK" : "V%d", FW_VERSION);
+}
+
+void clockAddress(char *buf, size_t size) {
+  if (WiFi.status() == WL_CONNECTED) copyText(buf, size, WiFi.localIP().toString().c_str());
+  else copyText(buf, size, "NO WIFI");
+}
+
+bool storeSettings(const Settings &s) {
+  JsonDocument doc;
+  s.toJson(doc.to<JsonObject>());
+  String text;
+  serializeJson(doc, text);
+  if (prefs.putString("settings", text) == 0) return false;
+  unsavedSince = 0;
+  return true;
 }
 
 void handleSave() {
@@ -415,33 +446,11 @@ void handleSave() {
     server.send(400, "text/plain", error);
     return;
   }
-  JsonDocument saved;
-  changed.toJson(saved.to<JsonObject>());
-  String text;
-  serializeJson(saved, text);
-  if (prefs.putString("settings", text) == 0) {
+  if (!storeSettings(changed)) {
     server.send(500, "text/plain", "could not store settings");
     return;
   }
-  bool newWeather = changed.lat != settings.lat || changed.lon != settings.lon || changed.celsius != settings.celsius;
-  bool newSports = changed.sports != settings.sports || changed.followCount != settings.followCount;
-  for (int i = 0; i < changed.followCount && !newSports; i++) {
-    const Follow &a = changed.follows[i], &b = settings.follows[i];
-    newSports = a.league != b.league || a.kind != b.kind || a.id != b.id || a.group != b.group;
-  }
-  if (changed.tz != settings.tz) {
-    setenv("TZ", changed.tz.c_str(), 1);
-    tzset();
-  }
-  previewDimming(settings, changed);
-  xSemaphoreTake(stateLock, portMAX_DELAY);
-  settings = changed;
-  if (newWeather) {
-    weather.valid = false;
-    weatherRequest++;
-  }
-  if (newSports) sportsRequest++;
-  xSemaphoreGive(stateLock);
+  applySettings(changed);
   redraw = true;
   Serial.println("settings: saved");
   sendSettings();
@@ -509,6 +518,10 @@ void setup() {
     while (true) delay(1000);
   }
   prefs.begin("clock");
+  if (prefs.getBool("off")) {
+    screenOff = true;
+    prefs.remove("off");
+  }
   loadSettings();
   applyBrightness();
   canvas.setTextWrap(false);
@@ -550,11 +563,28 @@ void setup() {
   showMessage("Getting", "time...");
   configTzTime(settings.tz.c_str(), "pool.ntp.org", "time.nist.gov");
   startWebServer();
+#if CONFIG_IDF_TARGET_ESP32S3
+  startWheel();
+#endif
   xTaskCreate(networkTask, "network", 16384, nullptr, 1, nullptr);
 }
 
 void loop() {
   server.handleClient();  // also during an update, so the page can show progress
+#if CONFIG_IDF_TARGET_ESP32S3
+  for (WheelEvent event; wheelEvents && xQueueReceive(wheelEvents, &event, 0) == pdTRUE;) {
+    Serial.printf("wheel: %s\n", WHEEL_EVENTS[event]);
+    time_t now = time(nullptr);
+    tm t;
+    if (now > 1700000000) handleWheel(event, *localtime_r(&now, &t), now);
+    redraw = true;
+  }
+#endif
+  // Changes made with the wheel, once it's been still for a bit
+  if (unsavedSince && millis() - unsavedSince > 2000 && !storeSettings(settings)) {
+    Serial.println("settings: could not be stored");
+    unsavedSince = millis();
+  }
   if (updatePercent >= 0) {
     static int shown = -1;
     int pct = updatePercent;
@@ -577,7 +607,7 @@ void loop() {
     tm t;
     localtime_r(&now, &t);
     applyBrightness();
-    animating = drawScreen(t, now);
+    animating = showScreen(t, now);
   }
   delay(20);
 }

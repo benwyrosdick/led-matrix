@@ -195,6 +195,10 @@ function save(changes) {
   });
 }
 
+// The wheel on the clock can change settings too, so catch up when the page is opened again
+const refresh = () => queue = queue.then(request).then(show).catch(() => {});
+document.addEventListener('visibilitychange', () => document.hidden || refresh());
+
 for (const c of controls) {
   c.addEventListener('change', () => {
     const value = c.type === 'checkbox' ? c.checked : JSON.parse(c.value); // true, false or a number

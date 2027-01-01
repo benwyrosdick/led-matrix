@@ -57,6 +57,19 @@ You can set the location and time zone, 12 or 24-hour time, temperature unit, wh
 
 On the S3 board, **Sound** plays a sound with each scoring animation. You can limit it to your own teams, keep it quiet from 10 PM to 7 AM, set the volume, and test each sound.
 
+### The wheel
+
+The S3 board has a wheel on its edge:
+
+| Wheel | On the clock or games | In the menu |
+|---|---|---|
+| Roll up or down | Brightness, or the night level while it's dimmed for the night | Move through the menu, or change a number |
+| Press | In sports mode, keep the clock up. Press again to go back to the games. | Switch a setting, or start and finish changing a number |
+| Press twice | Turn the screen off | |
+| Hold | Open the menu | Close the menu |
+
+Each press shows `CLOCK` or `SPORTS` for a moment, or `NO GAMES` if there are none to show. The clock stays up until you press again or the next day's games start, around 3 or 4 AM Central. Until then there are no scoring animations or sounds. With the screen off, sounds are off too, and any roll or press turns it back on. The menu closes by itself after 20 seconds, and also shows the address of the settings page.
+
 **Dim after sunset** lowers the brightness from sunset to sunrise at your location. Set **Night brightness** as a percentage of the normal brightness.
 
 There is no password, so anyone on your network can change these settings.
@@ -110,7 +123,7 @@ pio pkg install                      # once, to download the libraries
 python3 tools/simulator/serve.py     # then open http://localhost:8032
 ```
 
-This runs the clock's own drawing, scoreboard and settings code behind the real settings page. Extra controls let you show example games for every situation, play the scoring animations, choose the weather, and change the date and time. It shows the panel's brightness as a number, since the picture doesn't get dimmer. Setting a past date replays that day's real scores. Your browser plays the scoring sounds, made by the same code as on the S3 board. It needs Python 3 and `g++`.
+This runs the clock's own drawing, scoreboard and settings code behind the real settings page. Extra controls let you show example games for every situation, play the scoring animations, choose the weather, and change the date and time. It shows the panel's brightness as a number, since the picture doesn't get dimmer. Setting a past date replays that day's real scores. The **Wheel** buttons work like the wheel on the S3 board. Your browser plays the scoring sounds, made by the same code as on the S3 board. It needs Python 3 and `g++`.
 
 It doesn't simulate the ESP32 itself, so WiFi, updates, memory limits, the speaker and the panel's wiring and colors still need checking on the clock.
 
@@ -118,6 +131,8 @@ It doesn't simulate the ESP32 itself, so WiFi, updates, memory limits, the speak
 |---|---|
 | `src/main.cpp` | WiFi, downloads, updates, web server and the panel |
 | `src/face.h` | Everything that decides what the panel shows |
+| `src/controls.h` | What the wheel does, and its menu |
+| `src/wheel.h` | Reads the wheel on the S3 board |
 | `src/sound.h` | The speaker on the S3 board |
 | `src/effects.h` | The scoring sounds |
 | `src/settings.h` | The settings, and how they are saved and checked |

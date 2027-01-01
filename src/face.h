@@ -236,23 +236,46 @@ void previewDimming(const Settings &before, const Settings &after) {
   else if (!before.dimAtNight || before.nightBrightness != after.nightBrightness) dimPreviewAt = millis();
 }
 
-// How bright the panel should be now, 0-255. Old weather is fine here, since
-// sunset barely moves from day to day. Without any, it isn't dimmed.
-int panelBrightness(const tm &t) {
+// Whether it's dimmed for the night. Old weather is fine here, since sunset
+// barely moves from day to day. Without any, it isn't dimmed.
+bool dimmedNow(const tm &t) {
   xSemaphoreTake(stateLock, portMAX_DELAY);
   Weather w = weather;
-  int full = settings.brightness, percent = settings.nightBrightness;
-  bool dim = settings.dimAtNight;
   xSemaphoreGive(stateLock);
-  if (!dim) return full;
+  if (!settings.dimAtNight || !w.valid || w.sunrise < 0 || w.sunset < 0) return false;
   int minute = t.tm_hour * 60 + t.tm_min;
-  bool night = false;
-  if (w.valid && w.sunrise >= 0 && w.sunset >= 0) {
-    night = w.sunrise < w.sunset ? minute < w.sunrise || minute >= w.sunset
-                                 : minute >= w.sunset && minute < w.sunrise;  // sunset after midnight
+  return w.sunrise < w.sunset ? minute < w.sunrise || minute >= w.sunset
+                              : minute >= w.sunset && minute < w.sunrise;  // sunset after midnight
+}
+
+// How bright the panel should be now, 0-255
+int panelBrightness(const tm &t) {
+  bool preview = settings.dimAtNight && dimPreviewAt && millis() - dimPreviewAt < 5000;
+  int full = settings.brightness;
+  return preview || dimmedNow(t) ? std::max(1, full * settings.nightBrightness / 100) : full;
+}
+
+// Switches to changed settings, and has anything they make outdated downloaded again
+void applySettings(const Settings &changed) {
+  bool newWeather = changed.lat != settings.lat || changed.lon != settings.lon || changed.celsius != settings.celsius;
+  bool newSports = changed.sports != settings.sports || changed.followCount != settings.followCount;
+  for (int i = 0; i < changed.followCount && !newSports; i++) {
+    const Follow &a = changed.follows[i], &b = settings.follows[i];
+    newSports = a.league != b.league || a.kind != b.kind || a.id != b.id || a.group != b.group;
   }
-  bool preview = dimPreviewAt && millis() - dimPreviewAt < 5000;
-  return night || preview ? std::max(1, full * percent / 100) : full;
+  if (changed.tz != settings.tz) {
+    setenv("TZ", changed.tz.c_str(), 1);
+    tzset();
+  }
+  previewDimming(settings, changed);
+  xSemaphoreTake(stateLock, portMAX_DELAY);
+  settings = changed;
+  if (newWeather) {
+    weather.valid = false;
+    weatherRequest++;
+  }
+  if (newSports) sportsRequest++;
+  xSemaphoreGive(stateLock);
 }
 
 void drawCloud(int x, int y, uint16_t c) {
@@ -425,7 +448,6 @@ void drawClock(const tm &t, time_t now) {
       }
     }
   }
-  present();
 }
 
 void drawTiny(int x, int y, const char *text, uint16_t color) {  // 3x5 letters
@@ -923,7 +945,24 @@ bool wantsSound(const Celebration &c, const tm &t) {
   });
 }
 
-// Shows the clock, or in sports mode takes turns between today's games.
+bool isCurrent(const Game &g, time_t now) { return g.day == sportsDay(now) && millis() - g.fetchedAt < SCORES_STALE_AFTER; }
+
+// Keeps the clock up instead of today's games, until this is called again or
+// the next day's games start. Returns false if there are no games to show.
+int32_t clockOnlyDay = 0;
+bool toggleClockOnly(time_t now) {
+  if (clockOnlyDay == sportsDay(now)) {
+    clockOnlyDay = 0;
+    return true;
+  }
+  xSemaphoreTake(stateLock, portMAX_DELAY);
+  bool any = settings.sports && std::any_of(games.begin(), games.end(), [&](const Game &g) { return isCurrent(g, now); });
+  xSemaphoreGive(stateLock);
+  if (any) clockOnlyDay = sportsDay(now);
+  return any;
+}
+
+// Draws the clock, or in sports mode takes turns between today's games.
 // Returns true during an animation, which needs drawing again right away.
 bool drawScreen(const tm &t, time_t now) {
   static uint32_t switchedAt = 0;
@@ -936,7 +975,8 @@ bool drawScreen(const tm &t, time_t now) {
   while (true) {
     int soundVolume = 0;  // 0 for no sound
     xSemaphoreTake(stateLock, portMAX_DELAY);
-    if (!settings.sports) {
+    if (!settings.sports) clockOnlyDay = 0;
+    if (!settings.sports || clockOnlyDay == sportsDay(now)) {
       celebrations.clear();
       celebrating = false;
     }
@@ -957,7 +997,6 @@ bool drawScreen(const tm &t, time_t now) {
     if (!celebrating) break;
     if (soundVolume) startScoreSound(current.kind, soundVolume);
     if (drawCelebration(current, millis() - startedAt)) {
-      present();
       return true;
     }
     celebrating = false;
@@ -968,10 +1007,13 @@ bool drawScreen(const tm &t, time_t now) {
   bool showGame = false, hour24;
   xSemaphoreTake(stateLock, portMAX_DELAY);
   hour24 = settings.hour24;
-  if (settings.sports) {
+  if (clockOnlyDay == sportsDay(now)) {  // then start again with the first game
+    slot = 0;
+    switchedAt = millis();
+  } else if (settings.sports) {
     std::vector<const Game *> shown;
     for (const Game &g : games) {
-      if (g.day == sportsDay(now) && millis() - g.fetchedAt < SCORES_STALE_AFTER) shown.push_back(&g);
+      if (isCurrent(g, now)) shown.push_back(&g);
     }
     bool stay = settings.stayLive && std::any_of(shown.begin(), shown.end(), [](const Game *g) { return isPlaying(*g); });
     if (stay) shown.erase(std::remove_if(shown.begin(), shown.end(), [](const Game *g) { return !isPlaying(*g); }), shown.end());
@@ -998,6 +1040,5 @@ bool drawScreen(const tm &t, time_t now) {
     return false;
   }
   drawGame(game, hour24);
-  present();
   return false;
 }

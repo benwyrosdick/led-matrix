@@ -245,9 +245,10 @@ class Simulator:
         """Reloads when something relevant changes, or when it's time to check again."""
         weather_key = games_key = None
         weather_at = games_at = 0
+        known = None
         while True:
             try:
-                key = (self.weather, self.run("weatherurl")[1])
+                key = (self.weather, self.run("weatherurl")[1], self.run("weatherrequest")[1])
                 if key != weather_key or time.time() > weather_at:
                     weather_key, weather_at = key, time.time() + 600
                     self.load_weather()
@@ -255,7 +256,11 @@ class Simulator:
                 weather_at = time.time() + 30
                 print("Weather failed:", e)
             try:
-                s = json.loads(self.settings()[1])
+                body = self.settings()[1]
+                if known and body != known:  # the wheel can change them too
+                    self.saved.write_bytes(body)
+                known = body
+                s = json.loads(body)
                 key = (self.games, self.run(f"scoreurls {self.now()}")[1], json.dumps(s["follows"]), s["sports"], self.shift)
                 if key != games_key or time.time() > games_at:
                     games_key, games_at = key, time.time() + 30
@@ -395,6 +400,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(kind, int) or not sim.run(f"sound {kind}")[0]:
                 return self.answer(400, "text/plain", b"unknown sound")
             sim.play(f"{kind} {json.loads(sim.settings()[1])['volume']}")
+            self.answer(200, "application/json", b"{}")
+        elif self.path == "/sim/wheel":
+            sim.run(f"wheel {sim.now()} {int(body['keys'])}")
             self.answer(200, "application/json", b"{}")
         elif self.path == "/sim":
             sim.change(body)

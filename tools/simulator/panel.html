@@ -4,6 +4,9 @@
   <div class="row"><label for="simWeather">Weather</label><select id="simWeather"></select></div>
   <div class="row"><label for="simTime">Date and time</label><input type="datetime-local" id="simTime" style="font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:0"></div>
   <div class="row"><span>Panel brightness</span><span id="simBrightness"></span></div>
+  <div class="row"><span>Wheel</span><span id="simWheel">
+    <button type="button" data-keys="1">Up</button> <button type="button" data-keys="2">Press</button> <button type="button" data-keys="4">Down</button></span></div>
+  <p class="dim">Hold a button down to hold the wheel.</p>
   <p class="dim" id="simMuted" hidden>Your browser blocked the sound. Click anywhere on the page to allow it.</p>
   <div class="row"><span class="dim" id="simNote" aria-live="polite"></span><button type="button" id="simNow">Use real time</button></div>
 </section>
@@ -26,6 +29,21 @@
   $('simWeather').onchange = e => sim({ weather: e.target.value });
   $('simTime').onchange = e => e.target.value && sim({ time: e.target.value });
   $('simNow').onclick = () => { $('simTime').blur(); sim({ time: null }); };
+
+  // Sends each press and release in order, so the clock's own code tells clicks from holds
+  let sending = Promise.resolve();
+  const turn = keys => sending = sending.then(() => fetch('/sim/wheel', { method: 'POST', body: JSON.stringify({ keys }) })).catch(() => {});
+  for (const b of document.querySelectorAll('#simWheel button')) {
+    let down = false;
+    const press = () => { if (!down) { down = true; turn(+b.dataset.keys); } };
+    const release = () => { if (down) { down = false; turn(0); setTimeout(refresh, 500); } };
+    b.style.touchAction = 'none';
+    b.onpointerdown = e => { b.setPointerCapture(e.pointerId); press(); };
+    b.onpointerup = b.onpointercancel = b.onblur = release;
+    b.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); press(); } };
+    b.onkeyup = release;
+    b.oncontextmenu = e => e.preventDefault();
+  }
 
   // Plays the clock's sounds. Browsers don't allow any until the page is clicked.
   const audio = new AudioContext(), loaded = {};
