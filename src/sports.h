@@ -11,9 +11,9 @@ struct League {
   const char *key;       // used in the settings
   const char *path;      // in ESPN's address
   int periods;           // in regulation
-  const char *periodPrefix;  // "Q" for Q1..Q4, "H" for 1H and 2H
+  const char *periodPrefix;  // "Q" for Q1..Q4, "H" for 1H and 2H, none for innings
   bool pro;
-  int logos;             // added to team ids in logos.bin, since pro teams reuse the colleges' ids
+  int logos;             // added to team ids in logos.bin, since leagues reuse each other's ids
 };
 const League LEAGUES[] = {
   {"cfb", "football/college-football", 4, "Q", false, 0},
@@ -21,6 +21,8 @@ const League LEAGUES[] = {
   {"wbb", "basketball/womens-college-basketball", 4, "Q", false, 0},
   {"nfl", "football/nfl", 4, "Q", true, 1000000},
   {"nba", "basketball/nba", 4, "Q", true, 2000000},
+  {"mlb", "baseball/mlb", 9, "", true, 3000000},
+  {"cbase", "baseball/college-baseball", 9, "", false, 4000000},
 };
 const int LEAGUE_COUNT = sizeof LEAGUES / sizeof LEAGUES[0];
 
@@ -38,6 +40,7 @@ struct Team {
   uint32_t color = 0, altColor = 0;  // 0xRRGGBB
   int rank = 0;        // 0 when not in the top 25
   int score = 0;
+  int hits = -1, errors = 0;  // baseball only, hits are -1 if unknown
 };
 
 enum GamePhase { LIVE, UPCOMING, FINISHED };  // in the order they are shown
@@ -67,6 +70,12 @@ struct Game {
   int foulPeriod = 0;       // the period they were counted for, 0 if unknown
   uint32_t foulsAt = 0, foulsTriedAt = 0;  // millis()
   int playsPoints = -1;     // both teams' points in the plays read so far, -1 before any
+  // Baseball
+  enum Half { NO_HALF, TOP, MIDDLE, BOTTOM, END } half = NO_HALF;
+  int balls = 0, strikes = 0, outs = -1;  // outs are -1 if the feed has no count
+  bool onBase[3] = {false, false, false};
+  char batter[16] = "";
+  uint32_t runsAt = 0;      // millis() when the score last went up
   // Football scoring, worked out by comparing updates
   int awayBest = 0, homeBest = 0;  // the highest scores seen
   int touchdownBy = 0;      // team id, while its extra point is still to come
@@ -108,22 +117,54 @@ inline void shortNetwork(char *to, size_t size, const char *name) {
   else if (strcmp(name, "Prime Video") == 0) name = "PRIME";
   else if (strcmp(name, "NFL Network") == 0 || strcmp(name, "NFL Net") == 0) name = "NFLN";
   else if (strcmp(name, "NBA TV") == 0) name = "NBATV";
+  else if (strcmp(name, "MLB Network") == 0 || strcmp(name, "MLB Net") == 0) name = "MLBN";
+  else if (strcmp(name, "ESPN Unlmtd") == 0) name = "ESPN";
   if (strlen(name) >= size) name = "";  // too long for the panel
   size_t i = 0;
   for (; name[i]; i++) to[i] = toupper((unsigned char)name[i]);
   to[i] = 0;
 }
 
+// "R. Acuña Jr." -> "ACUNA", since the panel's letters have no accents
+inline void lastName(char *to, size_t size, const char *name) {
+  const char *from = name ? strstr(name, ". ") : nullptr;
+  from = from ? from + 2 : name ? name : "";
+  static const char PLAIN[] = "AAAAAAACEEEEIIIIDNOOOOOXOUUUUYTSAAAAAAACEEEEIIIIDNOOOOOXOUUUUYTY";  // U+00C0 to U+00FF
+  size_t n = 0;
+  for (; *from && n + 1 < size; from++) {
+    uint8_t c = *from, next = from[1];
+    if (c == 0xC3 && next >= 0x80 && next < 0xC0) to[n++] = PLAIN[next - 0x80];
+    if (c < 0x80) to[n++] = toupper(c);
+  }
+  to[n] = 0;
+  for (const char *suffix : {" JR.", " SR.", " II", " III", " IV"}) {
+    size_t length = strlen(suffix);
+    if (n > length && strcmp(to + n - length, suffix) == 0) to[n - length] = 0;
+  }
+}
+
+// From text like "Top 5th", "Bot 5th", "Mid 5th" or "Rain Delay, Top 5th"
+inline Game::Half readHalf(const char *text) {
+  struct { const char *word; Game::Half half; } const WORDS[] = {
+    {"Top", Game::TOP}, {"Mid", Game::MIDDLE}, {"Bot", Game::BOTTOM}, {"End", Game::END}};
+  for (auto &w : WORDS) {
+    if (strstr(text, w.word)) return w.half;
+  }
+  return Game::NO_HALF;
+}
+
 inline JsonDocument eventFilter() {
   JsonDocument f;
   f["id"] = f["date"] = f["season"]["type"] = true;
   f["status"]["period"] = f["status"]["displayClock"] = true;
-  f["status"]["type"]["name"] = f["status"]["type"]["state"] = true;
+  f["status"]["type"]["name"] = f["status"]["type"]["state"] = f["status"]["type"]["shortDetail"] = true;
   JsonObject c = f["competitions"][0].to<JsonObject>();
   c["timeValid"] = c["broadcasts"][0]["names"] = c["broadcasts"][0]["market"] = c["notes"][0]["headline"] = true;
-  for (const char *k : {"possession", "down", "distance", "yardLine", "shortDownDistanceText"}) c["situation"][k] = true;
+  for (const char *k : {"possession", "down", "distance", "yardLine", "shortDownDistanceText",
+                        "balls", "strikes", "outs", "onFirst", "onSecond", "onThird"}) c["situation"][k] = true;
+  c["situation"]["batter"]["athlete"]["shortName"] = true;
   JsonObject t = c["competitors"][0].to<JsonObject>();
-  t["id"] = t["homeAway"] = t["score"] = t["curatedRank"]["current"] = t["records"][0]["summary"] = true;
+  t["id"] = t["homeAway"] = t["score"] = t["hits"] = t["errors"] = t["curatedRank"]["current"] = t["records"][0]["summary"] = true;
   t["team"]["abbreviation"] = t["team"]["color"] = t["team"]["alternateColor"] = true;
   return f;
 }
@@ -157,6 +198,14 @@ inline bool readGame(JsonObjectConst e, Game &g) {
   g.goalToGo = strstr(c["situation"]["shortDownDistanceText"] | "", "Goal") != nullptr;
   int yardLine = c["situation"]["yardLine"] | -1;  // counted from the home goal line
   g.ball = yardLine > 0 && yardLine < 100 ? 100 - yardLine : -1;
+  g.half = readHalf(e["status"]["type"]["shortDetail"] | "");
+  JsonObjectConst situation = c["situation"];
+  g.balls = std::min(situation["balls"] | 0, 3);  // it stays at 4 after a walk, until the next batter
+  g.strikes = std::min(situation["strikes"] | 0, 2);
+  g.outs = situation["outs"] | -1;
+  const char *const BASES[] = {"onFirst", "onSecond", "onThird"};
+  for (int i = 0; i < 3; i++) g.onBase[i] = situation[BASES[i]] | false;
+  lastName(g.batter, sizeof g.batter, situation["batter"]["athlete"]["shortName"]);
   for (JsonObjectConst t : c["competitors"].as<JsonArrayConst>()) {
     Team &team = strcmp(t["homeAway"] | "", "home") == 0 ? g.home : g.away;
     team.id = atoi(t["id"] | "0");
@@ -167,6 +216,8 @@ inline bool readGame(JsonObjectConst e, Game &g) {
     int rank = t["curatedRank"]["current"] | 0;
     team.rank = rank >= 1 && rank <= 25 ? rank : 0;
     team.score = atoi(t["score"] | "0");
+    team.hits = t["hits"] | -1;
+    team.errors = t["errors"] | 0;
   }
   return g.id && g.home.id && g.away.id;
 }
@@ -208,6 +259,7 @@ inline bool isPlaying(const Game &g) {
 }
 
 inline bool isBasketball(const Game &g) { return strstr(LEAGUES[g.league].path, "basketball/") != nullptr; }
+inline bool isBaseball(const Game &g) { return strstr(LEAGUES[g.league].path, "baseball/") != nullptr; }
 
 // Team fouls start over each period. College overtime continues the last one.
 inline int foulPeriod(const Game &g) {
@@ -216,10 +268,10 @@ inline int foulPeriod(const Game &g) {
   return g.period < last ? g.period : last;
 }
 
-// A made basketball shot, or several free throws in a row
-struct Basket {
+// A made basketball shot, several free throws in a row, or a home run
+struct Shot {
   bool home;
-  int value;  // 1 to 3
+  int value;  // 1 to 3 points, or 1 to 4 runs
   int count;
   int score;  // the team's, right after it
 };
@@ -230,18 +282,10 @@ inline bool isTeamFoul(const Game &g, const char *type) {
   return !LEAGUES[g.league].pro || !(strstr(type, "Offensive") || strstr(type, "Technical") || strstr(type, "Double"));
 }
 
-// Counts both teams' fouls this period from a game summary, and adds the
-// baskets since the last time. Returns false, and leaves the game alone, if
-// there is no play-by-play or it was cut short.
-template <typename Reader>
-bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
-  JsonDocument filter;
-  filter["period"]["number"] = filter["type"]["text"] = filter["team"]["id"] = true;
-  filter["clock"]["displayValue"] = true;
-  filter["scoringPlay"] = filter["scoreValue"] = filter["awayScore"] = filter["homeScore"] = true;
-  std::vector<Basket> made;
-  int points = std::max(0, g.playsPoints);
-  int away = 0, home = 0, awayLate = 0, homeLate = 0, period = foulPeriod(g);
+// Calls onPlay for each play in a game summary. Returns false if there is no
+// play-by-play or it was cut short.
+template <typename Reader, typename Callback>
+bool forEachPlay(Reader &in, const JsonDocument &filter, Callback onPlay) {
   for (bool found = false; !found;) {  // video clips have a short "plays" list too
     if (!skipPast(in, "\"plays\":[")) return false;
     for (;;) {
@@ -252,34 +296,81 @@ bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
       in.unread(c);
       JsonDocument play;
       if (deserializeJson(play, in, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(30))) return false;
-      int number = play["period"]["number"] | 0;
-      if (!number) continue;
+      if (!(play["period"]["number"] | 0)) continue;
       found = true;
-      int team = atoi(play["team"]["id"] | "0");
-      int awayScore = play["awayScore"] | 0, homeScore = play["homeScore"] | 0, value = play["scoreValue"] | 0;
-      // Plays aren't numbered in order, but the points only go up
-      if ((play["scoringPlay"] | false) && awayScore + homeScore > points) {
-        points = awayScore + homeScore;
-        bool atHome = team == g.home.id;
-        if (g.playsPoints >= 0 && value >= 1 && value <= 3 && (atHome || team == g.away.id)) {
-          int score = atHome ? homeScore : awayScore;
-          if (value == 1 && !made.empty() && made.back().value == 1 && made.back().home == atHome) {
-            made.back().count++;
-            made.back().score = score;
-          } else {
-            made.push_back({atHome, value, 1, score});
-          }
-        }
-      }
-      Game at = g;
-      at.period = number;
-      if (foulPeriod(at) != period || !isTeamFoul(g, play["type"]["text"] | "")) continue;
-      const char *clock = play["clock"]["displayValue"] | "12:00";  // under a minute it's like "24.6"
-      bool late = !strchr(clock, ':') || atoi(clock) < 2 || strcmp(clock, "2:00") == 0;
-      if (team == g.away.id) away++, awayLate += late;
-      if (team == g.home.id) home++, homeLate += late;
+      onPlay(play.as<JsonObjectConst>());
     }
   }
+  return true;
+}
+
+// Adds the home runs since the last time. Returns false as above.
+template <typename Reader>
+bool readHomeRuns(Reader &in, Game &g, std::vector<Shot> &homeRuns) {
+  JsonDocument filter;
+  filter["period"]["number"] = filter["text"] = true;
+  filter["scoringPlay"] = filter["awayScore"] = filter["homeScore"] = true;
+  std::vector<Shot> found;
+  int points = std::max(0, g.playsPoints), away = 0, home = 0;
+  bool ok = forEachPlay(in, filter, [&](JsonObjectConst play) {
+    int awayScore = play["awayScore"] | 0, homeScore = play["homeScore"] | 0;
+    // The pitch before it has the new score too, but not what happened
+    if (!(play["scoringPlay"] | false) || awayScore + homeScore <= away + home) return;
+    int awayRuns = awayScore - away, homeRuns = homeScore - home;
+    away = awayScore;
+    home = homeScore;
+    if (away + home <= points) return;
+    points = away + home;
+    bool atHome = homeRuns > awayRuns;
+    // Like "Olson homered to right (412 feet), Riley scored." or "hits an inside-the-park
+    // home run". Colleges have no better sign than this.
+    const char *text = play["text"] | "";
+    if (strstr(text, " homered") || strstr(text, " home run")) found.push_back({atHome, atHome ? homeRuns : awayRuns, 1, atHome ? home : away});
+  });
+  if (!ok) return false;
+  g.playsPoints = points;
+  homeRuns.insert(homeRuns.end(), found.begin(), found.end());
+  return true;
+}
+
+// Counts both teams' fouls this period from a game summary, and adds the
+// baskets since the last time. Returns false, and leaves the game alone, if
+// there is no play-by-play or it was cut short.
+template <typename Reader>
+bool readBaskets(Reader &in, Game &g, std::vector<Shot> &baskets) {
+  JsonDocument filter;
+  filter["period"]["number"] = filter["type"]["text"] = filter["team"]["id"] = true;
+  filter["clock"]["displayValue"] = true;
+  filter["scoringPlay"] = filter["scoreValue"] = filter["awayScore"] = filter["homeScore"] = true;
+  std::vector<Shot> made;
+  int points = std::max(0, g.playsPoints);
+  int away = 0, home = 0, awayLate = 0, homeLate = 0, period = foulPeriod(g);
+  bool ok = forEachPlay(in, filter, [&](JsonObjectConst play) {
+    int team = atoi(play["team"]["id"] | "0");
+    int awayScore = play["awayScore"] | 0, homeScore = play["homeScore"] | 0, value = play["scoreValue"] | 0;
+    // Plays aren't numbered in order, but the points only go up
+    if ((play["scoringPlay"] | false) && awayScore + homeScore > points) {
+      points = awayScore + homeScore;
+      bool atHome = team == g.home.id;
+      if (g.playsPoints >= 0 && value >= 1 && value <= 3 && (atHome || team == g.away.id)) {
+        int score = atHome ? homeScore : awayScore;
+        if (value == 1 && !made.empty() && made.back().value == 1 && made.back().home == atHome) {
+          made.back().count++;
+          made.back().score = score;
+        } else {
+          made.push_back({atHome, value, 1, score});
+        }
+      }
+    }
+    Game at = g;
+    at.period = play["period"]["number"];
+    if (foulPeriod(at) != period || !isTeamFoul(g, play["type"]["text"] | "")) return;
+    const char *clock = play["clock"]["displayValue"] | "12:00";  // under a minute it's like "24.6"
+    bool late = !strchr(clock, ':') || atoi(clock) < 2 || strcmp(clock, "2:00") == 0;
+    if (team == g.away.id) away++, awayLate += late;
+    if (team == g.home.id) home++, homeLate += late;
+  });
+  if (!ok) return false;
   g.awayFouls = away;
   g.homeFouls = home;
   g.awayLateFouls = awayLate;
@@ -288,6 +379,11 @@ bool readPlays(Reader &in, Game &g, std::vector<Basket> &baskets) {
   g.playsPoints = g.phase == FINISHED ? std::max(points, g.away.score + g.home.score) : points;
   baskets.insert(baskets.end(), made.begin(), made.end());
   return true;
+}
+
+template <typename Reader>
+bool readPlays(Reader &in, Game &g, std::vector<Shot> &shots) {
+  return isBaseball(g) ? readHomeRuns(in, g, shots) : readBaskets(in, g, shots);
 }
 
 // What a team gets for its opponent's fouls: men shoot one-and-one from the
@@ -303,9 +399,13 @@ inline const char *bonusText(const Game &g, bool home) {
   return opponentFouls >= 10 ? "BONUS+" : opponentFouls >= 7 ? "BONUS" : "";
 }
 
-// "Q3", "2H", "OT", "2OT"
+// "Q3", "2H", "OT", "2OT", or the inning
 inline void periodLabel(const Game &g, char *buf, size_t size) {
   const League &l = LEAGUES[g.league];
+  if (isBaseball(g)) {
+    snprintf(buf, size, "%d", g.period);
+    return;
+  }
   int extra = g.period - l.periods;
   if (extra == 1) snprintf(buf, size, "OT");
   else if (extra > 1) snprintf(buf, size, "%dOT", extra);
@@ -320,8 +420,10 @@ inline void statusText(const Game &g, char *buf, size_t size) {
   if (strstr(g.status, "POSTPONED")) snprintf(buf, size, "PPD");
   else if (strstr(g.status, "CANCEL")) snprintf(buf, size, "CANCELED");
   else if (strstr(g.status, "DELAY")) snprintf(buf, size, "DELAYED");
+  else if (strstr(g.status, "SUSPEND")) snprintf(buf, size, "SUSPENDED");
   else if (g.phase == FINISHED) {
-    if (g.period > LEAGUES[g.league].periods) snprintf(buf, size, "FINAL/%s", period);
+    bool early = isBaseball(g) && g.period < LEAGUES[g.league].periods;  // rain, or a big lead
+    if (early || g.period > LEAGUES[g.league].periods) snprintf(buf, size, "FINAL/%s", period);
     else snprintf(buf, size, "FINAL");
   }
   else if (strstr(g.status, "HALFTIME")) snprintf(buf, size, "HALFTIME");

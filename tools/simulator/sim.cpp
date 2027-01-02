@@ -176,7 +176,7 @@ int main() {
         games = found;
       }
       reply(ok, std::to_string(found.size()));
-    } else if (command == "foulsurl") {  // the next live basketball game's "id url"
+    } else if (command == "foulsurl") {  // the next game that needs its plays, as "id url"
       Game *next = nextForFouls(games);
       reply(next, next ? std::to_string(next->id) + " " + summaryUrl(*next).c_str() : std::string());
     } else if (command == "fouls") {  // fouls <id> <file>
@@ -187,10 +187,10 @@ int main() {
       for (Game &g : games) {
         if (g.id != id) continue;
         FileReader reader(path);
-        std::vector<Basket> baskets;
-        ok = readPlays(reader, g, baskets);
-        playsRead(g, ok, baskets);
-        addBaskets(g, baskets, celebrations);
+        std::vector<Shot> shots;
+        ok = readPlays(reader, g, shots);
+        playsRead(g, ok, shots);
+        addShots(g, shots, celebrations);
       }
       reply(ok, "");
     } else if (command == "wheel") {  // wheel <now> <WheelKeys that are down>

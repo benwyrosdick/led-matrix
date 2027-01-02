@@ -6,7 +6,7 @@ A WiFi clock and weather display for a 64x32 HUB75 RGB LED panel, driven by an E
 
 - Time from the internet, with automatic daylight saving
 - Current weather, high and low, sunrise and sunset from [Open-Meteo](https://open-meteo.com) (no API key needed)
-- NFL, NBA, and college football and basketball scores for the teams, conferences and top 25s you follow
+- NFL, NBA, MLB, and college football, basketball and baseball scores for the teams, conferences and top 25s you follow
 - Settings page with a live view of the panel at `http://led-clock.local`
 - Updates over WiFi, returning to the previous version if a new one crashes or can't get online
 
@@ -76,16 +76,17 @@ There is no password, so anyone on your network can change these settings.
 
 ## Sports mode
 
-Set **Mode** to **Sports scores** and add what you follow: a team, a conference, a top 25, a playoff, or every NFL or NBA game. The NFL, the NBA, college football, and men's and women's college basketball are supported.
+Set **Mode** to **Sports scores** and add what you follow: a team, a conference, a top 25, a playoff, or every NFL, NBA or MLB game. The NFL, the NBA, MLB, college football, men's and women's college basketball, and college baseball are supported.
 
 When there are games that day, the panel takes turns showing them, with live games first:
 
 - **Upcoming:** both teams' logos, names and rankings, with the day, start time and TV network
 - **Live football:** score, possession, quarter, time left, and down and distance, above a field showing where the ball is and which way the offense is going. The yellow mark on the field is the line to gain.
 - **Live basketball:** a team on each side with its score, name and fouls this period (`FLS`), and the game clock, period and TV network in the middle. `BONUS` appears above the fouls of the team that shoots free throws because of the other team's fouls. In men's games it means one-and-one, and `BONUS+` means two shots. In women's and NBA games, `BONUS` means two shots.
-- **Final:** the score, with the losing team dimmed
+- **Live baseball:** score, runners on base, inning, balls and strikes, outs, batter and TV network. The arrow points up for the top of the inning and down for the bottom. Some college games have no count, so they show only the score and inning.
+- **Final:** the score, with the losing team dimmed. Baseball also shows runs, hits and errors, and the number of innings if it wasn't nine.
 
-Touchdowns, extra points, two-point conversions and field goals in the games you follow play a short animation, then the panel shows that game. It interrupts whatever is on the panel, whichever team scored.
+Touchdowns, extra points, two-point conversions, field goals, home runs and grand slams in the games you follow play a short animation, then the panel shows that game. It interrupts whatever is on the panel, whichever team scored.
 
 Basketball free throws, two-pointers and three-pointers have shorter animations. Baskets are frequent, so they never interrupt another game. They wait up to 2 minutes for their own game's turn, and only the newest three play.
 
@@ -93,7 +94,9 @@ Turn on **Stay on live games** to show only the games being played. If there are
 
 Scores update about every 30 seconds during games and every 5 minutes otherwise. Large scoreboards, such as the football top 25 on a Saturday, can take longer. On days without games, the panel shows the clock.
 
-Fouls are counted from each game's play-by-play, up to four games per update, so they can trail the score. The basket animations use the same data. There is no possession arrow, because the feed doesn't include it.
+Fouls are counted from each game's play-by-play, up to four games per update, so they can trail the score. The basket animations use the same data, and so do home runs, which are looked up after a team scores. College baseball games without a play-by-play have no home run animations. There is no possession arrow, because the feed doesn't include it.
+
+ESPN covers every college baseball game in the biggest conferences, but only some of the other schools' games.
 
 Scores come from ESPN's public feed, which is unofficial and could change without notice.
 

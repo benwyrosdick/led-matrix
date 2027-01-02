@@ -51,6 +51,7 @@ class ScoreSound {
   explicit ScoreSound(Celebration::Kind kind) : kind(kind) {
     scored = CELEBRATION_STYLES[kind].action / 1000.0f;
     swishAt = scored * SHOT_ARRIVES;
+    hitAt = scored * BAT_HITS;
     seconds = CELEBRATION_STYLES[kind].total / 1000.0f - 0.5f;  // over before the next animation
     for (Fan &f : fans) f.age = -chance() * 0.3f;
     static const float HORN[] = {415, 418, 523, 526, 622, 626};
@@ -86,6 +87,11 @@ class ScoreSound {
         out = swish(t - swishAt) + bell(after, 784) + bell(after - 0.12f, 988) + bell(after - 0.24f, 1175);
         out += crowd(0.65f * during(after, 0, 0.3f, 0.5f, 0.8f));
         break;
+      case Celebration::HOME_RUN:  // the crowd rises with the ball
+      case Celebration::GRAND_SLAM:
+        out = crack(t - hitAt) + crowd(std::max(0.5f * during(t, hitAt + 0.1f, scored - hitAt, scored + 0.1f, 0.1f), during(after, -0.1f, 0.3f, seconds - scored - 1.8f, 1.2f)));
+        out += blast(0.45f * (during(after, 0, 0.02f, 0.9f, 0.2f) + (kind == Celebration::GRAND_SLAM ? during(after, 1.2f, 0.02f, 1.8f, 0.15f) : 0)), after);
+        break;
     }
     return tanhf(out * 1.3f) * during(t, 0, 0.01f, seconds - 0.6f, 0.6f);
   }
@@ -100,7 +106,7 @@ class ScoreSound {
     int mouth = 0;
   };
   Celebration::Kind kind;
-  float scored, swishAt, seconds;  // when the points go up, the ball goes in, and it's over
+  float scored, swishAt, hitAt, seconds;  // when the points go up, the ball goes in, the bat hits it, and it's over
   int sample = 0;
   uint32_t seed = 2463534242;
   static const int FANS = 28;
@@ -177,6 +183,11 @@ class ScoreSound {
   float kick(float t) {
     if (t > 0.3f) return 0;
     return sinf(2 * (float)M_PI * (160 * t + 12 * (1 - expf(-t * 25)))) * expf(-t * 18) + noise() * 0.5f * expf(-t * 150);
+  }
+
+  float crack(float t) {  // of a wooden bat
+    if (t < 0 || t > 0.2f) return 0;
+    return (sinf(2 * (float)M_PI * 1150 * t) + 0.6f * sinf(2 * (float)M_PI * 1830 * t)) * expf(-t * 55) + noise() * 0.8f * expf(-t * 220);
   }
 
   float swish(float t) {

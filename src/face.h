@@ -21,10 +21,10 @@ const uint32_t BASKET_AGE = 2 * 60 * 1000;           // baskets wait this long f
 const int BASKETS_PER_GAME = 3;                      // the newest ones, so a game isn't hidden for long
 const uint32_t SCORE_NEWS_AGE = 5 * 60 * 1000;       // don't celebrate scores that could be older than this
 
-// A score to celebrate with an animation. Football interrupts whatever is on the
-// panel. Baskets are too frequent for that, so they wait until their game is on.
+// A score to celebrate with an animation. Football and home runs interrupt
+// whatever is on the panel. Baskets are too frequent for that, so they wait until their game is on.
 struct Celebration {
-  enum Kind { TOUCHDOWN, EXTRA_POINT, TWO_POINTS, FIELD_GOAL, FREE_THROW, TWO_POINTER, THREE_POINTER };
+  enum Kind { TOUCHDOWN, EXTRA_POINT, TWO_POINTS, FIELD_GOAL, FREE_THROW, TWO_POINTER, THREE_POINTER, HOME_RUN, GRAND_SLAM };
   Kind kind;
   uint32_t game;
   int league;
@@ -32,7 +32,8 @@ struct Celebration {
   int count = 1;  // free throws in a row
   uint32_t at = 0;  // millis()
 
-  bool isBasket() const { return kind >= FREE_THROW; }
+  bool isBasket() const { return kind >= FREE_THROW && kind <= THREE_POINTER; }
+  bool isHomeRun() const { return kind == HOME_RUN || kind == GRAND_SLAM; }
 };
 
 // Its words, and when the points go up and it ends, in ms
@@ -45,9 +46,12 @@ const CelebrationStyle CELEBRATION_STYLES[] = {  // in the order of Celebration:
   {"FREE THROW", 900, 2300},
   {"2 POINTS", 900, 2300},
   {"3 POINTER", 1300, 3400},
+  {"HOME RUN", 1700, 5000},
+  {"GRAND SLAM", 1700, 5800},
 };
 const int CELEBRATION_KINDS = sizeof CELEBRATION_STYLES / sizeof CELEBRATION_STYLES[0];
 const float SHOT_ARRIVES = 0.78f;  // when the ball reaches the rim, as a part of the action
+const float BAT_HITS = 0.25f;      // and when the bat meets the ball
 
 struct Weather {
   bool valid = false;
@@ -149,7 +153,20 @@ void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
       g.foulsAt = o.foulsAt;
       g.foulsTriedAt = o.foulsTriedAt;
       g.playsPoints = o.playsPoints;
+      g.runsAt = o.runsAt;
     }
+  }
+}
+
+// Baseball's plays are only read after a team scores, to see if it was a home
+// run. Notes when that is, given the game's last update, or nullptr if it's new.
+void findRuns(const Game *old, Game &g) {
+  int total = g.away.score + g.home.score, before = old ? old->away.score + old->home.score : 0;
+  if (!old || old->phase != LIVE || g.fetchedAt - old->fetchedAt >= SCORE_NEWS_AGE) {
+    g.playsPoints = total;  // these could be old
+  } else if (total > before) {
+    if (g.playsPoints < before && g.fetchedAt - g.runsAt >= SCORE_NEWS_AGE) g.playsPoints = before;  // gave up on those
+    g.runsAt = g.fetchedAt;
   }
 }
 
@@ -157,6 +174,11 @@ void keepFouls(const std::vector<Game> &old, std::vector<Game> &list) {
 // so a touchdown and its extra point often arrive together as 7.
 void findScores(const std::vector<Game> &old, std::vector<Game> &list, std::vector<Celebration> &out) {
   for (Game &g : list) {
+    if (isBaseball(g)) {
+      auto last = std::find_if(old.begin(), old.end(), [&](const Game &o) { return o.id == g.id; });
+      findRuns(last == old.end() ? nullptr : &*last, g);
+      continue;
+    }
     g.awayBest = g.away.score;
     g.homeBest = g.home.score;
     for (const Game &o : old) {
@@ -185,16 +207,22 @@ void findScores(const std::vector<Game> &old, std::vector<Game> &list, std::vect
   }
 }
 
-// Call after trying to read a game's plays, with the baskets that were new
-void playsRead(Game &g, bool ok, std::vector<Basket> &baskets) {
+// Call after trying to read a game's plays, with the baskets or home runs that were new
+void playsRead(Game &g, bool ok, std::vector<Shot> &shots) {
   uint32_t now = millis();
-  if (!g.foulsAt || now - g.foulsAt > SCORE_NEWS_AGE) baskets.clear();  // could be old
+  if (isBasketball(g) && (!g.foulsAt || now - g.foulsAt > SCORE_NEWS_AGE)) shots.clear();  // could be old
   g.foulsTriedAt = now;
   if (ok) g.foulsAt = now;
 }
 
-void addBaskets(const Game &g, const std::vector<Basket> &baskets, std::vector<Celebration> &out) {
-  for (const Basket &b : baskets) {
+void addShots(const Game &g, const std::vector<Shot> &shots, std::vector<Celebration> &out) {
+  for (const Shot &b : shots) {
+    if (isBaseball(g)) {
+      if (out.size() >= 24) return;
+      out.push_back({b.value >= 4 ? Celebration::GRAND_SLAM : Celebration::HOME_RUN, g.id, g.league, b.home ? g.home : g.away});
+      out.back().team.score = b.score;
+      continue;
+    }
     auto mine = [&](const Celebration &c) { return c.isBasket() && c.game == g.id; };
     if (std::count_if(out.begin(), out.end(), mine) >= BASKETS_PER_GAME) out.erase(std::find_if(out.begin(), out.end(), mine));
     if (out.size() >= 16) return;
@@ -204,14 +232,16 @@ void addBaskets(const Game &g, const std::vector<Basket> &baskets, std::vector<C
   }
 }
 
-// The basketball game that has waited longest for its plays. A finished one
-// needs them once more, for the last baskets.
+// The game that has waited longest for its plays. A finished basketball game
+// needs them once more, for the last baskets. Baseball needs them after a team
+// scores, until they include those runs.
 Game *nextForFouls(std::vector<Game> &list) {
   Game *next = nullptr;
   uint32_t now = millis(), longest = 0;
   for (Game &g : list) {
     bool lastBaskets = g.phase == FINISHED && g.playsPoints >= 0 && g.playsPoints < g.away.score + g.home.score;
-    if (!isBasketball(g) || (g.phase != LIVE && !lastBaskets)) continue;
+    bool runs = g.runsAt && now - g.runsAt < SCORE_NEWS_AGE && g.playsPoints < g.away.score + g.home.score;
+    if (isBaseball(g) ? !runs : !isBasketball(g) || (g.phase != LIVE && !lastBaskets)) continue;
     uint32_t waited = g.foulsTriedAt ? now - g.foulsTriedAt : UINT32_MAX;
     if (waited > longest) {
       next = &g;
@@ -502,7 +532,8 @@ uint16_t textColor(const Team &team) {
   return rgb(r, g, b);
 }
 
-// Made by tools/make_logos.py, which explains the format
+// Made by tools/make_logos.py, which explains the format. College baseball has
+// its own team ids, so the file starts with the school each of them belongs to.
 extern const uint8_t logosStart[] asm("_binary_src_logos_bin_start");
 extern const uint8_t logosEnd[] asm("_binary_src_logos_bin_end");
 const int LOGO_W = 26, LOGO_H = 18;
@@ -510,8 +541,16 @@ const int LOGO_BYTES = 4 + 32 + LOGO_W * LOGO_H / 2;
 
 void drawLogo(int x, int y, int league, const Team &team) {
   int id = LEAGUES[league].logos + team.id;
-  for (const uint8_t *logo = logosStart; logo + LOGO_BYTES <= logosEnd; logo += LOGO_BYTES) {
-    if ((logo[0] | logo[1] << 8 | logo[2] << 16 | logo[3] << 24) != id) continue;
+  auto number = [](const uint8_t *at) { return at[0] | at[1] << 8 | at[2] << 16 | at[3] << 24; };
+  const uint8_t *logos = logosStart + 4 + number(logosStart) * 8;
+  for (const uint8_t *pair = logosStart + 4; pair < logos; pair += 8) {
+    if (number(pair) == id) {
+      id = number(pair + 4);
+      break;
+    }
+  }
+  for (const uint8_t *logo = logos; logo + LOGO_BYTES <= logosEnd; logo += LOGO_BYTES) {
+    if (number(logo) != id) continue;
     for (int i = 0; i < LOGO_W * LOGO_H; i++) {
       int color = i % 2 ? logo[36 + i / 2] & 15 : logo[36 + i / 2] >> 4;
       canvas.drawPixel(x + i % LOGO_W, y + i / LOGO_W, logo[4 + color * 2] | logo[5 + color * 2] << 8);
@@ -767,12 +806,128 @@ void drawBasketball(const Game &g) {
   if (letters <= 5) drawLabel(32 - tinyWidth(g.network) / 2, letters == 5 && wideBonus ? 26 : 19, g.network, rgb(0, 160, 255));
 }
 
+void drawBase(int x, int y, bool taken) {
+  const int size = 4;
+  for (int i = -size; i <= size; i++) {
+    int wide = size - abs(i);
+    if (taken) {
+      canvas.drawFastHLine(x - wide, y + i, wide * 2 + 1, rgb(255, 220, 0));
+    } else {
+      canvas.drawPixel(x - wide, y + i, rgb(170, 170, 180));
+      canvas.drawPixel(x + wide, y + i, rgb(170, 170, 180));
+    }
+  }
+}
+
+// During a baseball game: score, bases, inning, count, outs, batter and channel
+void drawBaseball(const Game &g) {
+  uint16_t white = rgb(255, 255, 255), yellow = rgb(255, 220, 0), grey = rgb(170, 170, 180);
+  const Team *teams[] = {&g.away, &g.home};
+  char buf[24];
+  canvas.setTextSize(1);
+  for (int i = 0; i < 2; i++) {
+    const Team &team = *teams[i];
+    const int y = i * 9;
+    canvas.setTextColor(textColor(team));
+    canvas.setCursor(0, y);
+    canvas.print(team.abbr);
+    snprintf(buf, sizeof buf, "%d", team.score);
+    const int nameWidth = 6 * (int)strlen(team.abbr), scoreX = 40 - 6 * (int)strlen(buf);
+    canvas.setTextColor(yellow);
+    canvas.setCursor(scoreX, y);
+    canvas.print(buf);
+    snprintf(buf, sizeof buf, "%d", team.rank);
+    if (team.rank && nameWidth + tinyWidth(buf) < scoreX) drawTiny(nameWidth, y + 2, buf, grey);
+  }
+  int networkX = 64 - tinyWidth(g.network);
+  drawLabel(networkX, 27, g.network, rgb(0, 160, 255));
+
+  // Between innings or stopped, there is no batter or count
+  static const char *const HALVES[] = {"INN", "TOP", "MID", "BOT", "END"};
+  bool delayed = strstr(g.status, "DELAY") || strstr(g.status, "SUSPEND");
+  bool between = g.half == Game::MIDDLE || g.half == Game::END;
+  if (delayed || between || g.outs < 0) {
+    snprintf(buf, sizeof buf, "%s %d", HALVES[g.half], g.period);
+    if (delayed) {
+      drawLabel(53 - tinyWidth(buf) / 2, 5, buf, white);
+      snprintf(buf, sizeof buf, strstr(g.status, "DELAY") ? "DELAY" : "SUSPENDED");
+    }
+    canvas.setTextColor(delayed || between ? yellow : white);
+    canvas.setCursor((65 - 6 * (int)strlen(buf)) / 2, 19);
+    canvas.print(buf);
+    return;
+  }
+
+  drawBase(57, 10, g.onBase[0]);
+  drawBase(51, 4, g.onBase[1]);
+  drawBase(45, 10, g.onBase[2]);
+  for (int i = 0; i < 3; i++) {  // the way the arrow points is the half
+    int wide = g.half == Game::BOTTOM ? 2 - i : i;
+    if (g.half != Game::NO_HALF) canvas.drawFastHLine(2 - wide, 20 + i, wide * 2 + 1, white);
+  }
+  canvas.setTextColor(white);
+  canvas.setCursor(7, 18);
+  canvas.print(g.period);
+  snprintf(buf, sizeof buf, "%d-%d", g.balls, g.strikes);
+  canvas.setCursor(g.period > 9 ? 24 : 18, 18);
+  canvas.print(buf);
+  for (int i = 0; i < 3; i++) {
+    if (i < g.outs) canvas.fillRect(43 + i * 6, 19, 4, 4, rgb(255, 50, 30));
+    else canvas.drawRect(43 + i * 6, 19, 4, 4, rgb(70, 70, 85));
+  }
+  copyText(buf, sizeof buf, g.batter);
+  while (buf[0] && tinyWidth(buf) > networkX - 3) buf[strlen(buf) - 1] = 0;  // no room for all of it
+  drawLabel(0, 27, buf, grey);
+}
+
+// After a baseball game: runs, hits and errors
+void drawBaseballFinal(const Game &g) {
+  uint16_t white = rgb(255, 255, 255), grey = rgb(170, 170, 180), dim = rgb(120, 120, 120);
+  const int COLUMNS[] = {33, 47, 60};  // the middle of each
+  char buf[12];
+  if (g.period == LEAGUES[g.league].periods) copyText(buf, sizeof buf, "FINAL");
+  else snprintf(buf, sizeof buf, g.period > 9 ? "F/%d" : "FINAL/%d", g.period);
+  drawLabel(0, 0, buf, grey);
+  drawLabel(COLUMNS[0] - 1, 0, "R", grey);
+  drawLabel(COLUMNS[1] - 1, 0, "H", grey);
+  drawLabel(COLUMNS[2] - 1, 0, "E", grey);
+  const Team *teams[] = {&g.away, &g.home};
+  canvas.setTextSize(1);
+  for (int i = 0; i < 2; i++) {
+    const Team &team = *teams[i];
+    bool lost = team.score < teams[!i]->score;
+    const int y = 7 + i * 13;
+    uint8_t r = team.color >> 16, gr = team.color >> 8, b = team.color;
+    bool light = !lost && r * 3 + gr * 6 + b > 1500;  // dark text on light colors
+    if (lost) r /= 4, gr /= 4, b /= 4;
+    canvas.fillRect(0, y, 64, 12, rgb(r, gr, b));
+    uint16_t text = light ? 0 : lost ? dim : white;
+    canvas.setTextColor(text);
+    canvas.setCursor(2, y + 3);
+    canvas.print(team.abbr);
+    const int values[] = {team.score, team.hits, team.errors};
+    for (int j = 0; j < 3; j++) {
+      snprintf(buf, sizeof buf, "%d", values[j]);
+      int x = COLUMNS[j] - (6 * (int)strlen(buf) - 1) / 2;
+      if (j == 0 && !lost && !light) canvas.setTextColor(rgb(255, 220, 0));
+      canvas.setCursor(x, y + 3);
+      canvas.print(buf);
+      canvas.setTextColor(text);
+      if (j || !team.rank) continue;
+      snprintf(buf, sizeof buf, "%d", team.rank);
+      int rankX = 2 + 6 * (int)strlen(team.abbr);
+      if (rankX + tinyWidth(buf) < x) drawTiny(rankX, y + 5, buf, text);
+    }
+  }
+}
+
 void drawGame(const Game &g, bool hour24) {
   canvas.fillScreen(0);
   if (isWaiting(g)) return drawUpcoming(g, hour24);
-  if (g.phase == LIVE) return isBasketball(g) ? drawBasketball(g) : drawFootball(g);
+  if (g.phase == LIVE) return isBasketball(g) ? drawBasketball(g) : isBaseball(g) ? drawBaseball(g) : drawFootball(g);
 
   bool over = g.phase == FINISHED;
+  if (isBaseball(g) && strstr(g.status, "FINAL") && g.away.hits >= 0 && g.home.hits >= 0) return drawBaseballFinal(g);
   drawTeam(0, g.away, g, over && g.away.score < g.home.score);
   drawTeam(11, g.home, g, over && g.home.score < g.away.score);
   char buf[24];
@@ -893,6 +1048,43 @@ void drawShot(const Team &team, Celebration::Kind kind, float done, uint32_t ms)
   canvas.drawFastVLine(from + 2, top + 9, 3, skin);
 }
 
+// A home run over the wall
+void drawHomeRun(const Team &team, float done, uint32_t ms) {
+  uint16_t color = textColor(team), white = rgb(255, 255, 255), skin = rgb(200, 130, 80), yellow = rgb(255, 220, 0), wood = rgb(220, 150, 60);
+  for (int i = 0; i < 40; i++) {  // the crowd
+    uint16_t shirt = i % 3 == 0 ? color : i % 3 == 1 ? rgb(90, 90, 110) : rgb(150, 110, 80);
+    if ((i + ms / 120) % 3) canvas.drawPixel(40 + i * 17 % 24, 12 + (i * 5 + i / 8) % 7, shirt);
+  }
+  canvas.fillRect(0, 27, 64, 5, rgb(0, 110, 35));
+  canvas.fillRect(0, 28, 18, 4, rgb(120, 65, 20));
+  canvas.fillRect(40, 20, 24, 7, rgb(0, 70, 40));  // the wall
+  canvas.drawFastHLine(40, 19, 24, yellow);
+
+  const int x = 8, top = 15;  // the batter
+  canvas.drawFastHLine(x, top - 1, 4, color);
+  canvas.fillRect(x, top, 3, 2, skin);
+  canvas.fillRect(x - 1, top + 2, 4, 5, color);
+  for (int i : {-1, 0}) canvas.drawLine(x + i, top + 7, x + i - 2, top + 12, white);
+  for (int i : {1, 2}) canvas.drawLine(x + i, top + 7, x + i + 2, top + 12, white);
+  if (done < BAT_HITS * 0.75f) canvas.drawLine(x - 1, top + 2, x - 5, top - 5, wood);
+  else if (done < BAT_HITS * 1.15f) canvas.drawLine(x + 3, top + 4, x + 10, top + 4, wood);
+  else canvas.drawLine(x, top + 1, x - 6, top + 1, wood);
+
+  const int hitX = 17, hitY = 19;
+  auto flightX = [&](float part) { return (int)lroundf(hitX + part * 40); };
+  auto flightY = [&](float part) { return (int)lroundf(hitY - part * 5 - 33 * part * (1 - part)); };
+  float flight = (done - BAT_HITS) / (1 - BAT_HITS);
+  for (int i = 1; i < 5; i++) {  // trail
+    float before = flight - i * 0.045f;
+    if (before > 0) canvas.drawPixel(flightX(before), flightY(before), i < 3 ? yellow : rgb(140, 80, 0));
+  }
+  if (flight < 0) canvas.fillRect(hitX + (int)((1 - done / BAT_HITS) * 47), 18, 2, 2, white);  // the pitch
+  else canvas.fillRect(flightX(flight) - 1, flightY(flight) - 1, 2, 2, white);
+  for (int i = 0; flight >= 0 && flight < 0.1f && i < 9; i++) {
+    if (i != 4) canvas.drawPixel(hitX + (i % 3 - 1) * 3, hitY + (i / 3 - 1) * 3, yellow);
+  }
+}
+
 // What was scored, over the team's logo and new score
 void drawScored(int league, const Team &team, const char *text, bool confetti, uint32_t ms) {
   uint16_t color = textColor(team), white = rgb(255, 255, 255), yellow = rgb(255, 220, 0);
@@ -928,7 +1120,8 @@ bool drawCelebration(const Celebration &c, uint32_t ms) {
   char text[24];
   if (c.count > 1) snprintf(text, sizeof text, "%d FT GOOD", c.count);
   else copyText(text, sizeof text, style.text);
-  if (ms >= style.action) drawScored(c.league, c.team, text, c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::THREE_POINTER, ms - style.action);
+  if (ms >= style.action) drawScored(c.league, c.team, text, c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::THREE_POINTER || c.isHomeRun(), ms - style.action);
+  else if (c.isHomeRun()) drawHomeRun(c.team, done, ms);
   else if (c.isBasket()) drawShot(c.team, c.kind, done, ms);
   else if (c.kind == Celebration::TOUCHDOWN || c.kind == Celebration::TWO_POINTS) drawRun(c.team, done, ms);
   else drawKick(c.kind == Celebration::FIELD_GOAL, done, ms);

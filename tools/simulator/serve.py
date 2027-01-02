@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SOUND_RATE = 16000  # as in src/effects.h
 WORK = ROOT / ".pio" / "simulator"
-LEAGUES = {"cfb": 0, "mbb": 1, "wbb": 2, "nfl": 3, "nba": 4}  # positions in LEAGUES in src/sports.h
+LEAGUES = {"cfb": 0, "mbb": 1, "wbb": 2, "nfl": 3, "nba": 4, "mlb": 5, "cbase": 6}  # positions in LEAGUES in src/sports.h
 
 WEATHER = {  # name -> (label, WMO weather code, daytime)
     "sun": ("Sunny", 0, 1), "moon": ("Clear night", 0, 0), "partly": ("Partly cloudy", 2, 1),
@@ -36,9 +36,17 @@ def team(id, abbr, color, score, rank=99, record="8-4"):
             "team": {"abbreviation": abbr, "color": color}}
 
 
-def example(label, league, state, status, period, clock, away, home, situation=None, network="ESPN"):
+def inning(half, balls=None, strikes=0, outs=0, on="", batter=""):
+    """What baseball adds to a game: the half inning, and unless it's between innings, the count and who is on base."""
+    situation = None if balls is None else {
+        "balls": balls, "strikes": strikes, "outs": outs, "batter": {"athlete": {"shortName": batter}},
+        "onFirst": "1" in on, "onSecond": "2" in on, "onThird": "3" in on}
+    return {"half": half, "situation": situation}
+
+
+def example(label, league, state, status, period, clock, away, home, situation=None, network="ESPN", half=""):
     return label, league, {
-        "status": {"period": period, "displayClock": clock, "type": {"name": "STATUS_" + status, "state": state}},
+        "status": {"period": period, "displayClock": clock, "type": {"name": "STATUS_" + status, "state": state, "shortDetail": half}},
         "competitions": [{"timeValid": True, "broadcasts": [{"names": [network]}], "situation": situation,
                           "competitors": [{**home, "homeAway": "home"}, {**away, "homeAway": "away"}]}]}
 
@@ -52,6 +60,10 @@ def kc(score): return team(12, "KC", "e31837", score, record="11-4")
 def buf(score): return team(2, "BUF", "00338d", score, record="12-3")
 def bos(score): return team(2, "BOS", "008348", score, record="24-8")
 def okc(score): return team(25, "OKC", "007ac1", score, record="27-5")
+def phi(score): return team(22, "PHI", "e81828", score, record="58-41") | {"hits": 8, "errors": 1}
+def atl(score): return team(15, "ATL", "0c2340", score, record="61-38") | {"hits": 11, "errors": 0}
+def uga(score): return team(78, "UGA", "ba0c2f", score, 12, "31-9") | {"hits": 9, "errors": 2}
+def aubase(score): return team(55, "AUB", "182942", score, 4, "33-7") | {"hits": 12, "errors": 0}
 def ill(score): return team(356, "ILL", "ff5f05", score, 1, "12-0")
 
 
@@ -88,6 +100,20 @@ EXAMPLES = {
     "nba": example("NBA: live", "nba", "in", "IN_PROGRESS", 3, "4:08", bos(88), okc(91), network="ESPN"),
     "nbaot": example("NBA: overtime", "nba", "in", "IN_PROGRESS", 5, "2:15", bos(118), okc(121), network="NBA TV"),
     "nbafinal": example("NBA: final", "nba", "post", "FINAL", 4, "0.0", bos(112), okc(121)),
+    "mlbup": example("MLB: upcoming", "mlb", "pre", "SCHEDULED", 0, "0:00", phi(0), atl(0), network="MLB Net"),
+    "mlb": example("MLB: live", "mlb", "in", "IN_PROGRESS", 7, "0:00", phi(3), atl(5), **inning("Bot 7th", 2, 1, 1, "13", "M. Olson")),
+    "mlbextra": example("MLB: bases loaded in extra innings", "mlb", "in", "IN_PROGRESS", 11, "0:00", phi(12), atl(12),
+                        network="MLB.TV", **inning("Top 11th", 3, 2, 2, "123", "K. Schwarber")),
+    "mlbmid": example("MLB: between innings", "mlb", "in", "IN_PROGRESS", 7, "0:00", phi(3), atl(5), **inning("Mid 7th")),
+    "mlbrain": example("MLB: rain delay", "mlb", "in", "RAIN_DELAY", 5, "0:00", phi(3), atl(2), **inning("Rain Delay, Top 5th")),
+    "mlbfinal": example("MLB: final", "mlb", "post", "FINAL", 9, "0:00", phi(3), atl(7)),
+    "mlbfinal11": example("MLB: final in extra innings", "mlb", "post", "FINAL", 11, "0:00", phi(11), atl(12)),
+    "cbaseup": example("College baseball: upcoming", "cbase", "pre", "SCHEDULED", 0, "0:00", uga(0), aubase(0), network="SEC Network"),
+    "cbase": example("College baseball: live", "cbase", "in", "IN_PROGRESS", 4, "0:00", uga(2), aubase(6),
+                     network="SEC Network", **inning("Bot 4th", 1, 2, 0, "2", "C. Martinez Jr.")),
+    "cbaseplain": example("College baseball: live without a count", "cbase", "in", "IN_PROGRESS", 4, "0:00", uga(2), aubase(6),
+                          network="ESPN+", **inning("Top 4th")),
+    "cbasefinal": example("College baseball: final after 7", "cbase", "post", "FINAL", 7, "0:00", uga(2), aubase(12)),
 }
 
 
@@ -102,8 +128,13 @@ BASKETS = {  # name -> (label, points for each new shot)
     "ft": ("Basketball: free throws", [1, 1]), "two": ("Basketball: two points", [2]), "three": ("Basketball: three points", [3]),
 }
 
+HOMERS = {"homer": ("Baseball: home run", 2), "slam": ("Baseball: grand slam", 4)}  # name -> (label, runs)
+
 
 def scoring(name, after):
+    if name in HOMERS:
+        label, runs = HOMERS[name]
+        return example(label, "cbase", "in", "IN_PROGRESS", 4, "0:00", uga(2), aubase(5 + runs * after), **inning("Bot 4th", 0, 0, 1))
     if name in BASKETS:
         label, shots = BASKETS[name]
         return example(label, "mbb", "in", "IN_PROGRESS", 2, "8:15", aub(64 + sum(shots) * after), ill(66), network="SEC Network")
@@ -112,7 +143,7 @@ def scoring(name, after):
                    {"possession": "97", "down": 1, "distance": 10, "yardLine": 75, "shortDownDistanceText": "1st & 10"})
 
 
-IDS = {name: i + 1 for i, name in enumerate([*EXAMPLES, *SCORING, *BASKETS])}
+IDS = {name: i + 1 for i, name in enumerate([*EXAMPLES, *SCORING, *BASKETS, *HOMERS])}
 
 
 def build():
@@ -194,7 +225,7 @@ class Simulator:
                 path = WORK / f"scores-{league}-{group}.json"
                 path.write_bytes(urlopen(url, timeout=20).read())
                 files.append(f"{league} {group} {path}")
-        elif self.games in SCORING or self.games in BASKETS:
+        elif self.games in SCORING | BASKETS | HOMERS:
             self.run(f"scores {now} 1")  # forget the last time
             self.run(f"scores {now} 1 " + " ".join(self.write_examples(now, {self.games: scoring(self.games, 0)})))
             files = self.write_examples(now, {self.games: scoring(self.games, 1)})
@@ -207,6 +238,13 @@ class Simulator:
         return int(count)
 
     def load_fouls(self):
+        if self.games in HOMERS:
+            plays = [{"period": {"number": 3}, "scoringPlay": True, "text": "Cole singled to left, Smith scored.", "awayScore": 2, "homeScore": 5},
+                     {"period": {"number": 4}, "scoringPlay": True, "text": "Jones homered to right.", "awayScore": 2, "homeScore": 5 + HOMERS[self.games][1]}]
+            path = WORK / "example-plays.json"
+            path.write_text(json.dumps({"plays": plays}, separators=(",", ":")))
+            self.run(f"fouls {IDS[self.games]} {path}")
+            return
         if self.games in BASKETS:
             half, score = {"period": {"number": 2}}, 64
             plays = [{**half, "type": {"text": "PersonalFoul"}, "team": {"id": side}} for side in ["2"] * 6 + ["356"] * 8]
@@ -303,22 +341,22 @@ class Simulator:
     def silent_because(self):
         """Why a scoring example has no sound, following wantsSound in src/face.h."""
         s = json.loads(self.settings()[1])
-        if self.games not in SCORING | BASKETS or not s["sports"]:
+        if self.games not in SCORING | BASKETS | HOMERS or not s["sports"]:
             return ""
         hour = int(self.run(f"local {self.now()}")[1].decode()[11:13])
-        league = "mbb" if self.games in BASKETS else "cfb"
+        league, auburn = ("cbase", 55) if self.games in HOMERS else ("mbb", 2) if self.games in BASKETS else ("cfb", 2)
         if not s["sounds"]:
             return " To hear it, turn on Play sounds for scores."
         if s["quietAtNight"] and (hour >= 22 or hour < 7):
             return " It's silent because of the quiet hours."
-        if not s["soundsForAll"] and not any(f["kind"] == "team" and f["id"] == 2 and f["league"] == league for f in s["follows"]):
+        if not s["soundsForAll"] and not any(f["kind"] == "team" and f["id"] == auburn and f["league"] == league for f in s["follows"]):
             return " To hear it, add Auburn under Sports or play sounds for every score."
         return ""
 
     def state(self):
         return {"games": self.games, "weather": self.weather, "time": self.run(f"local {self.now()}")[1].decode(), "shifted": self.shift != 0,
                 "brightness": int(self.run(f"brightness {self.now()}")[1]), "note": self.note + self.silent_because(),
-                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING | BASKETS).items()],
+                "gameOptions": [["real", "Real scores"], ["all", "Every example"]] + [[k, v[0]] for k, v in (EXAMPLES | SCORING | BASKETS | HOMERS).items()],
                 "weatherOptions": [["real", "Real weather"]] + [[k, v[0]] for k, v in WEATHER.items()]}
 
     def change(self, changes):
