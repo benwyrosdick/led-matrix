@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LED matrix clock</title>
+<meta name="description" content="An LED clock you build yourself. It shows the time, the weather and live football and basketball scores, in a case you can 3D print.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://led-clock.benwyrosdick.com/">
+<meta property="og:title" content="LED matrix clock">
+<meta property="og:description" content="Time, weather and live scores on an LED clock you build yourself.">
+<meta property="og:image" content="https://led-clock.benwyrosdick.com/img/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffc61a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect y='3' width='16' height='10' rx='2' fill='%23111'/%3E%3Cpath d='M4 6h1v4H4zM7 6h1v1H7zM7 9h1v1H7zM10 6h3v1h-3zM12 7h1v3h-1z' fill='%23ffc61a'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band yellow">
+  <nav>
+    <a class="name" href="#top" id="top">LED matrix clock</a>
+    <a href="#scores">Scores</a>
+    <a href="#controls">Controls</a>
+    <a href="#build">Build it</a>
+    <a href="https://github.com/benwyrosdick/led-matrix">GitHub</a>
+  </nav>
+  <div class="hero">
+    <div class="pitch">
+      <h1>The time, the weather and the score</h1>
+      <p>A 64 by 32 LED clock that you build yourself. It follows your teams, celebrates when they score, and sits in a case you can 3D print.</p>
+      <p class="go"><a class="button" href="#build">Build one</a> <a href="https://github.com/benwyrosdick/led-matrix">See the code</a></p>
+    </div>
+    <div class="stage">
+      <canvas id="clock" width="1200" height="800" role="img" aria-label="The clock in its printed case, showing your local time. Drag to turn it around."></canvas>
+      <div class="bar">
+        <div class="scenes" id="scenes" role="group" aria-label="What the clock shows">
+          <button type="button" data-scene="clock" aria-pressed="true">Clock</button>
+          <button type="button" data-scene="football" aria-pressed="false">Football</button>
+          <button type="button" data-scene="touchdown" aria-pressed="false">Touchdown</button>
+          <button type="button" data-scene="basketball" aria-pressed="false">Basketball</button>
+          <button type="button" data-scene="threepointer" aria-pressed="false">3 pointer</button>
+        </div>
+        <div class="swatches" id="colors" role="group" aria-label="Case color"></div>
+        <button type="button" id="turn">See the back</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="band black" id="scores">
+  <div class="intro">
+    <h2>Every game you follow takes its turn</h2>
+    <p>Pick teams, conferences, a top 25, a playoff or a whole league. It covers the NFL, the NBA, college football, and men’s and women’s college basketball. Scores update about every 30 seconds during games.</p>
+  </div>
+  <div class="games">
+    <figure><canvas data-panel="upcoming" role="img" aria-label="Georgia at Auburn, Saturday at 7 PM on ESPN"></canvas><figcaption><b>Before the game</b> Who’s playing, when it starts and where to watch.</figcaption></figure>
+    <figure><canvas data-panel="football" role="img" aria-label="Georgia 17, Auburn 20, third quarter, third down and 6"></canvas><figcaption><b>Live football</b> Possession, down and distance, and the ball’s spot on the field.</figcaption></figure>
+    <figure><canvas data-panel="basketball" role="img" aria-label="Georgia 66, Auburn 67, second half, Auburn in the bonus"></canvas><figcaption><b>Live basketball</b> The game clock, fouls this period, and who’s in the bonus.</figcaption></figure>
+    <figure><canvas data-panel="final" role="img" aria-label="Final: Georgia 24, Auburn 31"></canvas><figcaption><b>Final score</b> The winner stays bright.</figcaption></figure>
+  </div>
+</section>
+
+<section class="band blue">
+  <div class="intro">
+    <h2>It makes some noise when they score</h2>
+    <p>Touchdowns, kicks and baskets each play a short animation. With the ESP32-S3 board they come with sound, from a swish to a full crowd. Keep sounds to your own teams, and keep them quiet from 10 PM to 7 AM.</p>
+  </div>
+  <div class="plays">
+    <button type="button" data-play="touchdown"><canvas data-panel="touchdown" data-frame="62"></canvas><span>Play the touchdown</span></button>
+    <button type="button" data-play="fieldgoal"><canvas data-panel="fieldgoal" data-frame="17"></canvas><span>Play the field goal</span></button>
+    <button type="button" data-play="threepointer"><canvas data-panel="threepointer" data-frame="12"></canvas><span>Play the 3 pointer</span></button>
+  </div>
+  <p class="small">These play with sound.</p>
+</section>
+
+<section class="band white" id="controls">
+  <div class="split">
+    <div>
+      <h2>One wheel on the side runs it</h2>
+      <p>The ESP32-S3 board has a small wheel that you roll and press. Pick a move to see what it does.</p>
+      <div class="wheel">
+        <canvas data-panel="brightness" id="wheelPanel" role="img" aria-label="The panel showing the brightness"></canvas>
+        <div id="moves" role="group" aria-label="Wheel moves">
+          <button type="button" data-move="brightness" aria-pressed="true"><b>Roll</b> Change the brightness</button>
+          <button type="button" data-move="press" aria-pressed="false"><b>Press</b> Switch between the clock and the games</button>
+          <button type="button" data-move="off" aria-pressed="false"><b>Press twice</b> Turn the screen off or on</button>
+          <button type="button" data-move="menu" aria-pressed="false"><b>Hold</b> Open the menu</button>
+        </div>
+      </div>
+    </div>
+    <div class="settings">
+      <div class="phone"><img src="img/settings.webp" width="780" height="1600" loading="lazy" alt="The settings page on a phone, with a live view of the clock above the mode, location and time settings"></div>
+      <div>
+        <h2>Set up the rest from your phone</h2>
+        <p>The clock serves its own settings page on your WiFi, with a live view of the panel. There’s no app and no account.</p>
+        <ul>
+          <li>Choose the location, 12 or 24-hour time, and °F or °C</li>
+          <li>Show the temperature, high and low, sunrise and sunset</li>
+          <li>Dim the panel from sunset to sunrise</li>
+        </ul>
+        <p>New versions install themselves over WiFi. If one can’t start or get online, the clock goes back to the version before it.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band yellow" id="build">
+  <div class="intro">
+    <h2>Two prints and a handful of parts</h2>
+    <p>The ESP32-S3 version has the speaker and the wheel, and plugs straight into the panel. Drag the model to look around.</p>
+  </div>
+  <div class="split">
+    <div class="stage">
+      <canvas id="parts" width="1200" height="900" role="img" aria-label="The case, LED panel, controller and back, pulled apart"></canvas>
+      <div class="bar"><label for="apart">Take it apart</label><input type="range" id="apart" min="0" max="100" value="100"></div>
+    </div>
+    <div>
+      <h3>What you need</h3>
+      <ul class="list">
+        <li><b>LED panel</b> Waveshare RGB-Matrix-P2.5-64x32, 160 by 80 mm</li>
+        <li><b>Controller</b> Seengreat RGB Matrix HUB75 S3</li>
+        <li><b>Power</b> A 5 V USB-C supply, 4 A or more</li>
+        <li><b>Panel screws</b> Four M3x8 with washers</li>
+        <li><b>Controller screws</b> Four M2.5x8</li>
+      </ul>
+      <h3>Print the case</h3>
+      <p>Use 0.2 mm layers and 3 walls, with no supports. Print the body rear-down with a 5 mm brim, and the back outside-down.</p>
+      <p class="go"><a class="button" href="case/led-matrix-case-body.stl" download>Body STL</a> <a class="button" href="case/led-matrix-case-back.stl" download>Back STL</a></p>
+    </div>
+  </div>
+  <ol class="steps">
+    <li><h3>Connect</h3><p>Run the HUB75 cable from the board to the panel’s input connector, and the power cable from the board to the panel.</p></li>
+    <li><h3>Flash</h3><p>Add your 2.4 GHz WiFi details and flash the board over USB with PlatformIO. After that, updates arrive over WiFi.</p></li>
+    <li><h3>Close it up</h3><p>Screw the panel in from behind, hook in the left edge of the back, and swing it shut.</p></li>
+    <li><h3>Pick your teams</h3><p>Open <code>led-clock.local</code> on your phone and add the teams you follow.</p></li>
+  </ol>
+  <p class="go"><a class="button" href="https://github.com/benwyrosdick/led-matrix#first-install">Read the full instructions</a></p>
+  <p class="small">Have a plain ESP32 board already? That works too, wired by hand, but without the sounds or the wheel. This case is made for the S3 board.</p>
+</section>
+</main>
+
+<footer class="band black">
+  <p>Weather comes from Open-Meteo. Scores come from ESPN’s public feed, which is unofficial and could change without notice. This project isn’t affiliated with ESPN or any league, school or team. The games shown here are made up, and team names and logos belong to their schools.</p>
+  <p><a href="https://github.com/benwyrosdick/led-matrix">LED matrix clock on GitHub</a></p>
+</footer>
+<script type="module" src="site.js"></script>
+</body>
+</html>

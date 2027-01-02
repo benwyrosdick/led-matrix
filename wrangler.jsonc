@@ -1,0 +1,9 @@
+// Hosts the website in site/ on Cloudflare. Not used by the clock itself.
+{
+  "name": "led-matrix",
+  "compatibility_date": "2027-01-01",
+  "assets": { "directory": "./site" },
+  "routes": [{ "pattern": "led-clock.benwyrosdick.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}
